@@ -1,0 +1,301 @@
+import { StoredMediaAttachment } from '@/lib/utils/mediaStorage';
+
+export interface BillCategoryDef {
+  id: string;
+  label: string;
+  isCustom?: boolean;
+}
+
+export const DEFAULT_BILL_CATEGORIES: BillCategoryDef[] = [
+  { id: 'surgery_operation', label: '🏥 ऑपरेशन / सर्जरी (Surgery)' },
+  { id: 'room_icu', label: '🛏️ रूम / ICU / बेड चार्ज' },
+  { id: 'pharmacy_medicine', label: '💊 दवाइयां (Pharmacy / Medicine)' },
+  { id: 'lab_tests', label: '🩸 पैथोलॉजी / लैब टेस्ट (Blood Test)' },
+  { id: 'radiology_scans', label: '🩻 X-Ray / MRI / CT / सोनोग्राफी' },
+  { id: 'doctor_consultation', label: '🩺 डॉक्टर कंसल्टेशन / विज़िट फीस' },
+  { id: 'nursing_attendant', label: '👩‍⚕️ नर्सिंग / वार्ड बॉय / अटेंडेंट' },
+  { id: 'ambulance_transport', label: '🚑 एम्बुलेंस / अस्पताल किराया' },
+  { id: 'blood_oxygen', label: '🫁 ब्लड बैंक / ऑक्सीजन सिलेंडर' },
+  { id: 'implants_consumables', label: '🩹 स्टेंट / इम्प्लांट / सर्जिकल सामान' },
+  { id: 'physiotherapy_rehab', label: '🤸 फिजियोथेरेपी / रिहैब' },
+  { id: 'discharge_misc', label: '📄 डिस्चार्ज व अस्पताल शुल्क' },
+  { id: 'others', label: '📦 अन्य खर्च (Others)' },
+];
+
+export type PaidByType = 'member' | 'central_fund' | 'insurance_cashless' | 'other_person';
+export type PaymentModeType = 'upi' | 'cash' | 'card' | 'insurance';
+export type SettlementStatus = 'settled' | 'pending';
+
+export interface HospitalBill {
+  id: string;
+  title: string;
+  category: string; // Built-in id or custom category id
+  amount: number;
+  date: string; // YYYY-MM-DD
+  isInsuranceClaimable: boolean;
+  notes?: string;
+  // Paid-by & Settlement tracking
+  paidByType?: PaidByType;
+  paidById?: string;
+  paidByName?: string;
+  paymentMode?: PaymentModeType;
+  settlementStatus?: SettlementStatus;
+  settledDate?: string;
+  settledBy?: string;
+  settlementNote?: string;
+  // Attachments
+  billAttachment?: StoredMediaAttachment;
+  reportAttachment?: StoredMediaAttachment;
+}
+
+export type DailyReportType =
+  | 'blood_pathology'
+  | 'radiology_scan'
+  | 'doctor_prescription'
+  | 'discharge_summary'
+  | 'other';
+
+export interface EpisodeDailyReport {
+  id: string;
+  date: string; // YYYY-MM-DD
+  title: string;
+  reportType: DailyReportType;
+  findings?: string; // Result / doctor remarks
+  labOrDoctor?: string;
+  attachment?: StoredMediaAttachment;
+  linkedBillId?: string;
+}
+
+export interface HospitalEpisode {
+  id: string;
+  title: string;
+  patientMemberId?: string;
+  patientName: string;
+  episodeType: 'surgery' | 'pregnancy' | 'hospitalization' | 'chronic_care' | 'opd_treatment';
+  hospitalName: string;
+  doctorName: string;
+  startDate: string;
+  dischargeDate?: string;
+  status: 'ongoing' | 'discharged' | 'recovered';
+  hasInsurance: boolean;
+  insuranceClaimedAmount: number;
+  bills: HospitalBill[];
+  reports?: EpisodeDailyReport[];
+}
+
+export interface RegularMedicine {
+  id: string;
+  memberId?: string;
+  memberName: string;
+  medicineName: string;
+  dosageTiming: string; // e.g. '1 गोली रोज सुबह खाली पेट'
+  purpose: string; // e.g. 'शुगर / ब्लड प्रेशर'
+  prescribedBy?: string;
+  startDate: string;
+  status: 'active' | 'stopped';
+  notes?: string;
+  prescriptionAttachment?: StoredMediaAttachment;
+}
+
+export interface MemberRoutineTest {
+  id: string;
+  memberId?: string;
+  memberName: string;
+  testName: string;
+  date: string;
+  resultValue: string; // e.g. '118 mg/dL' or '6.8%'
+  normalRange?: string; // e.g. '70-110 mg/dL'
+  statusFlag: 'normal' | 'borderline' | 'attention';
+  labName?: string;
+  amount: number;
+  paidByType?: PaidByType;
+  paidById?: string;
+  paidByName?: string;
+  settlementStatus?: SettlementStatus;
+  settledDate?: string;
+  settledBy?: string;
+  notes?: string;
+  billAttachment?: StoredMediaAttachment;
+  reportAttachment?: StoredMediaAttachment;
+}
+
+export interface PayerSummary {
+  payerKey: string;
+  payerName: string;
+  paidByType: PaidByType;
+  totalPaid: number;
+  settledAmount: number;
+  pendingAmount: number;
+  billCount: number;
+  pendingBillIds: string[];
+}
+
+export function getCategoryLabel(categoryId: string, allCategories: BillCategoryDef[]): string {
+  const found = allCategories.find((c) => c.id === categoryId);
+  if (found) return found.label;
+  return categoryId.replace(/_/g, ' ');
+}
+
+export function getReportTypeLabel(t: DailyReportType): string {
+  switch (t) {
+    case 'blood_pathology': return '🩸 ब्लड / पैथोलॉजी';
+    case 'radiology_scan': return '🩻 X-Ray / CT / MRI';
+    case 'doctor_prescription': return '📝 डॉक्टर पर्चा / राउंड नोट';
+    case 'discharge_summary': return '📋 डिस्चार्ज समरी';
+    default: return '📄 अन्य रिपोर्ट';
+  }
+}
+
+export function computeEpisodePayerSummaries(bills: HospitalBill[]): PayerSummary[] {
+  const map = new Map<string, PayerSummary>();
+
+  bills.forEach((b) => {
+    const pType: PaidByType = b.paidByType || 'central_fund';
+    const pName = b.paidByName?.trim() || (pType === 'central_fund' ? 'परिवार केंद्रीय कोष' : pType === 'insurance_cashless' ? 'बीमा कंपनी (Cashless)' : 'अंकुश / परिवार');
+    const key = `${pType}::${pName.toLowerCase()}`;
+
+    const existing = map.get(key) || {
+      payerKey: key,
+      payerName: pName,
+      paidByType: pType,
+      totalPaid: 0,
+      settledAmount: 0,
+      pendingAmount: 0,
+      billCount: 0,
+      pendingBillIds: [],
+    };
+
+    const isPending = b.settlementStatus === 'pending';
+    existing.totalPaid += b.amount;
+    existing.billCount += 1;
+    if (isPending) {
+      existing.pendingAmount += b.amount;
+      existing.pendingBillIds.push(b.id);
+    } else {
+      existing.settledAmount += b.amount;
+    }
+
+    map.set(key, existing);
+  });
+
+  return Array.from(map.values()).sort((a, b) => b.pendingAmount - a.pendingAmount || b.totalPaid - a.totalPaid);
+}
+
+export function printEpisodePdfSummary(
+  ep: HospitalEpisode,
+  allCategories: BillCategoryDef[]
+) {
+  const win = window.open('', '_blank');
+  if (!win) {
+    alert('कृपया ब्राउज़र पॉप-अप अनुमति दें ताकि PDF प्रिंट पेज खुल सके।');
+    return;
+  }
+
+  const totalBills = ep.bills.reduce((s, b) => s + b.amount, 0);
+  const netCost = Math.max(0, totalBills - (ep.insuranceClaimedAmount || 0));
+  const payers = computeEpisodePayerSummaries(ep.bills);
+
+  const billRows = ep.bills
+    .slice()
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .map(
+      (b) => `
+      <tr>
+        <td>${b.date}</td>
+        <td><strong>${b.title}</strong>${b.notes ? `<br/><small style="color:#666">${b.notes}</small>` : ''}</td>
+        <td>${getCategoryLabel(b.category, allCategories)}</td>
+        <td>${b.paidByName || 'परिवार कोष'}<br/><small>${b.settlementStatus === 'pending' ? '⏳ चुकता बाकी' : '✅ क्लियर'}</small></td>
+        <td style="text-align:right;font-weight:bold;">₹${b.amount.toLocaleString('en-IN')}</td>
+      </tr>
+    `
+    )
+    .join('');
+
+  const reportRows = (ep.reports || [])
+    .slice()
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .map(
+      (r) => `
+      <tr>
+        <td>${r.date}</td>
+        <td><strong>${r.title}</strong></td>
+        <td>${getReportTypeLabel(r.reportType)}</td>
+        <td>${r.findings || '-'}</td>
+      </tr>
+    `
+    )
+    .join('');
+
+  const payerRows = payers
+    .map(
+      (p) => `
+      <tr>
+        <td><strong>${p.payerName}</strong> (${p.billCount} बिल)</td>
+        <td style="text-align:right;">₹${p.totalPaid.toLocaleString('en-IN')}</td>
+        <td style="text-align:right;color:green;">₹${p.settledAmount.toLocaleString('en-IN')}</td>
+        <td style="text-align:right;color:${p.pendingAmount > 0 ? '#c0392b' : 'green'};font-weight:bold;">₹${p.pendingAmount.toLocaleString('en-IN')}</td>
+      </tr>
+    `
+    )
+    .join('');
+
+  win.document.write(`
+    <!doctype html>
+    <html lang="hi">
+      <head>
+        <meta charset="utf-8" />
+        <title>${ep.patientName} - ${ep.title} (Hospital PDF)</title>
+        <style>
+          body { font-family: system-ui, -apple-system, sans-serif; padding: 24px; color: #1a1a2e; font-size: 12px; }
+          h1 { margin: 0 0 4px 0; font-size: 18px; color: #0f172a; }
+          .sub { color: #475569; margin-bottom: 16px; }
+          .cards { display: flex; gap: 12px; margin-bottom: 18px; }
+          .card { flex: 1; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; background: #f8fafc; }
+          .card small { display: block; color: #64748b; font-size: 10px; text-transform: uppercase; }
+          .card strong { font-size: 15px; }
+          h2 { font-size: 13px; margin: 18px 0 8px 0; border-bottom: 2px solid #e2e8f0; padding-bottom: 4px; }
+          table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+          th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
+          th { background: #f1f5f9; font-weight: 700; }
+          @media print { .no-print { display: none; } }
+        </style>
+      </head>
+      <body>
+        <div class="no-print" style="margin-bottom:12px;">
+          <button onclick="window.print()" style="padding:8px 16px;background:#0f172a;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:bold;">
+            🖨️ PDF में सेव / प्रिंट करें
+          </button>
+        </div>
+        <h1>🏥 ${ep.title}</h1>
+        <div class="sub">
+          मरीज़: <strong>${ep.patientName}</strong> • अस्पताल: <strong>${ep.hospitalName}</strong> • डॉक्टर: <strong>${ep.doctorName}</strong> • भर्ती तिथि: ${ep.startDate}
+        </div>
+        <div class="cards">
+          <div class="card"><small>कुल अस्पताल बिल</small><strong>₹${totalBills.toLocaleString('en-IN')}</strong></div>
+          <div class="card"><small>बीमा क्लेम प्राप्त</small><strong style="color:green;">₹${(ep.insuranceClaimedAmount || 0).toLocaleString('en-IN')}</strong></div>
+          <div class="card"><small>शुद्ध पारिवारिक खर्च</small><strong>₹${netCost.toLocaleString('en-IN')}</strong></div>
+        </div>
+
+        <h2>💳 किसने भुगतान किया (Payer Settlement Summary)</h2>
+        <table>
+          <thead><tr><th>भुगतानकर्ता</th><th style="text-align:right;">कुल दिया</th><th style="text-align:right;">क्लियर हुआ</th><th style="text-align:right;">बकाया बाकी</th></tr></thead>
+          <tbody>${payerRows || '<tr><td colspan="4">कोई भुगतान दर्ज नहीं</td></tr>'}</tbody>
+        </table>
+
+        <h2>🧾 सभी अस्पताल बिल (${ep.bills.length})</h2>
+        <table>
+          <thead><tr><th>दिनांक</th><th>विवरण</th><th>श्रेणी</th><th>भुगतानकर्ता</th><th style="text-align:right;">राशि</th></tr></thead>
+          <tbody>${billRows || '<tr><td colspan="5">कोई बिल दर्ज नहीं</td></tr>'}</tbody>
+        </table>
+
+        <h2>🔬 दिनांकवार रिपोर्ट्स व जाँच (${(ep.reports || []).length})</h2>
+        <table>
+          <thead><tr><th>दिनांक</th><th>रिपोर्ट नाम</th><th>प्रकार</th><th>निष्कर्ष / टिप्पणी</th></tr></thead>
+          <tbody>${reportRows || '<tr><td colspan="4">कोई दैनिक रिपोर्ट दर्ज नहीं</td></tr>'}</tbody>
+        </table>
+        <script>setTimeout(() => window.print(), 400);</script>
+      </body>
+    </html>
+  `);
+  win.document.close();
+}

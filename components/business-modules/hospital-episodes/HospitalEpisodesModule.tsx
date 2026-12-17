@@ -1,36 +1,41 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { HeartPulse, Plus, Hospital, Stethoscope, ShieldCheck, Trash2, Calendar, FileText, Pill, DollarSign } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  HeartPulse, Plus, Trash2, Calendar, FileText, Pill, DollarSign,
+  Eye, Printer, CheckCircle2, Clock, Users, Edit3, ShieldCheck,
+  TestTube2, X, Wallet, Sparkles, Tag, Download
+} from 'lucide-react';
 import { Mono } from '@/components/ui/Mono';
 import { useFamilyStore } from '@/lib/store/familyStore';
+import { StoredMediaAttachment } from '@/lib/utils/mediaStorage';
+import {
+  BillCategoryDef,
+  DEFAULT_BILL_CATEGORIES,
+  HospitalBill,
+  HospitalEpisode,
+  EpisodeDailyReport,
+  DailyReportType,
+  RegularMedicine,
+  MemberRoutineTest,
+  PaidByType,
+  PaymentModeType,
+  SettlementStatus,
+  getCategoryLabel,
+  getReportTypeLabel,
+  computeEpisodePayerSummaries,
+  printEpisodePdfSummary,
+} from './hospitalTypes';
+import { AttachmentPicker, AttachmentViewerModal } from './MedicalAttachmentControls';
+import { MemberHealthPanels } from './MemberHealthPanels';
 
-interface HospitalBill {
-  id: string;
-  title: string;
-  category: 'doctor_consultation' | 'surgery_operation' | 'pharmacy_medicine' | 'lab_tests' | 'room_icu';
-  amount: number;
-  date: string;
-  isInsuranceClaimable: boolean;
-}
-
-interface HospitalEpisode {
-  id: string;
-  title: string;
-  patientName: string; // e.g. Mummy, Papa, Sunita
-  episodeType: 'surgery' | 'pregnancy' | 'hospitalization' | 'chronic_care';
-  hospitalName: string;
-  doctorName: string;
-  startDate: string;
-  status: 'ongoing' | 'discharged' | 'recovered';
-  hasInsurance: boolean;
-  insuranceClaimedAmount: number;
-  bills: HospitalBill[];
-}
-
-const DEFAULT_EPISODES: HospitalEpisode[] = [];
+type HubViewTab = 'episodes' | 'medicines' | 'routine_tests' | 'settlements';
+type EpisodeInnerTab = 'bills' | 'reports' | 'payers';
 
 export function HospitalEpisodesModule() {
+  const { members, addTransaction } = useFamilyStore();
+
+  // Persistent States
   const [episodes, setEpisodes] = useState<HospitalEpisode[]>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('fwa_hospital_episodes_v1');
@@ -43,252 +48,1337 @@ export function HospitalEpisodesModule() {
         } catch (e) {}
       }
     }
-    return DEFAULT_EPISODES;
+    return [];
   });
 
-  const [selectedEpId, setSelectedEpId] = useState<string>(episodes[0]?.id || '');
-  const [isAddEpOpen, setIsAddEpOpen] = useState(false);
-  const [isAddBillOpen, setIsAddBillOpen] = useState(false);
-
-  // Form State: New Episode
-  const [epTitle, setEpTitle] = useState('');
-  const { members } = useFamilyStore();
-  const [patientName, setPatientName] = useState(() => members[0]?.name || 'Ankush kesharwani');
-
-  useEffect(() => {
-    if (members.length > 0 && !members.some(m => m.name === patientName)) {
-      setPatientName(members[0].name);
+  const [customCategories, setCustomCategories] = useState<BillCategoryDef[]>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('fwa_hospital_custom_categories_v1');
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        } catch (e) {}
+      }
     }
-  }, [members]);
-  const [episodeType, setEpisodeType] = useState<HospitalEpisode['episodeType']>('surgery');
-  const [hospitalName, setHospitalName] = useState('');
-  const [doctorName, setDoctorName] = useState('');
-  const [hasInsurance, setHasInsurance] = useState(true);
+    return [];
+  });
 
-  // Form State: Bill
-  const [billTitle, setBillTitle] = useState('');
-  const [billCategory, setBillCategory] = useState<HospitalBill['category']>('pharmacy_medicine');
-  const [billAmount, setBillAmount] = useState<number | ''>('');
-  const [isClaimable, setIsClaimable] = useState(true);
+  const [medicines, setMedicines] = useState<RegularMedicine[]>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('fwa_member_medicines_v1');
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        } catch (e) {}
+      }
+    }
+    return [];
+  });
+
+  const [routineTests, setRoutineTests] = useState<MemberRoutineTest[]>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('fwa_member_routine_tests_v1');
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        } catch (e) {}
+      }
+    }
+    return [];
+  });
 
   useEffect(() => {
     localStorage.setItem('fwa_hospital_episodes_v1', JSON.stringify(episodes));
   }, [episodes]);
 
-  const activeEp = episodes.find(e => e.id === selectedEpId) || episodes[0];
+  useEffect(() => {
+    localStorage.setItem('fwa_hospital_custom_categories_v1', JSON.stringify(customCategories));
+  }, [customCategories]);
 
+  useEffect(() => {
+    localStorage.setItem('fwa_member_medicines_v1', JSON.stringify(medicines));
+  }, [medicines]);
+
+  useEffect(() => {
+    localStorage.setItem('fwa_member_routine_tests_v1', JSON.stringify(routineTests));
+  }, [routineTests]);
+
+  const allCategories = useMemo(
+    () => [...DEFAULT_BILL_CATEGORIES, ...customCategories],
+    [customCategories]
+  );
+
+  // Navigation & Filters
+  const [selectedMemberFilter, setSelectedMemberFilter] = useState<string>('ALL'); // 'ALL' or member.name
+  const [hubTab, setHubTab] = useState<HubViewTab>('episodes');
+  const [episodeInnerTab, setEpisodeInnerTab] = useState<EpisodeInnerTab>('bills');
+  const [selectedEpId, setSelectedEpId] = useState<string>(() => episodes[0]?.id || '');
+
+  // Viewer Lightbox State
+  const [previewAttachment, setPreviewAttachment] = useState<StoredMediaAttachment | null>(null);
+
+  // Episodes visible for selected member
+  const filteredEpisodes = useMemo(() => {
+    if (selectedMemberFilter === 'ALL') return episodes;
+    return episodes.filter((ep) => ep.patientName === selectedMemberFilter);
+  }, [episodes, selectedMemberFilter]);
+
+  const activeEp = useMemo(() => {
+    const inFiltered = filteredEpisodes.find((e) => e.id === selectedEpId);
+    return inFiltered || filteredEpisodes[0] || null;
+  }, [filteredEpisodes, selectedEpId]);
+
+  // Add/Edit Episode Modal
+  const [isAddEpOpen, setIsAddEpOpen] = useState(false);
+  const [epTitle, setEpTitle] = useState('');
+  const [patientName, setPatientName] = useState(() => members[0]?.name || 'Ankush kesharwani');
+  const [episodeType, setEpisodeType] = useState<HospitalEpisode['episodeType']>('hospitalization');
+  const [hospitalName, setHospitalName] = useState('');
+  const [doctorName, setDoctorName] = useState('');
+  const [epStartDate, setEpStartDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [hasInsurance, setHasInsurance] = useState(true);
+
+  useEffect(() => {
+    if (members.length > 0 && !members.some((m) => m.name === patientName)) {
+      setPatientName(members[0].name);
+    }
+  }, [members]);
+
+  // Insurance & Status Modal
+  const [isEditEpMetaOpen, setIsEditEpMetaOpen] = useState(false);
+  const [editEpStatus, setEditEpStatus] = useState<HospitalEpisode['status']>('ongoing');
+  const [editEpInsuranceAmt, setEditEpInsuranceAmt] = useState<number | ''>(0);
+  const [editEpDischargeDate, setEditEpDischargeDate] = useState('');
+
+  // Add/Edit Bill Modal
+  const [isBillModalOpen, setIsBillModalOpen] = useState(false);
+  const [editingBillId, setEditingBillId] = useState<string | null>(null);
+  const [billTitle, setBillTitle] = useState('');
+  const [billCategory, setBillCategory] = useState<string>('pharmacy_medicine');
+  const [billAmount, setBillAmount] = useState<number | ''>('');
+  const [billDate, setBillDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [billNotes, setBillNotes] = useState('');
+  const [isClaimable, setIsClaimable] = useState(true);
+  const [billPaidBySelect, setBillPaidBySelect] = useState<string>('CENTRAL_FUND');
+  const [billOtherPayerName, setBillOtherPayerName] = useState('');
+  const [billPaymentMode, setBillPaymentMode] = useState<PaymentModeType>('upi');
+  const [billSettlementStatus, setBillSettlementStatus] = useState<SettlementStatus>('settled');
+  const [billReceiptAtt, setBillReceiptAtt] = useState<StoredMediaAttachment | undefined>(undefined);
+  const [billReportAtt, setBillReportAtt] = useState<StoredMediaAttachment | undefined>(undefined);
+
+  // Custom Category inline creator
+  const [isCreatingCategory, setIsCreatingCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+
+  // Daily Report Modal (Date-wise inside an Episode)
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [repDate, setRepDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [repTitle, setRepTitle] = useState('');
+  const [repType, setRepType] = useState<DailyReportType>('blood_pathology');
+  const [repFindings, setRepFindings] = useState('');
+  const [repLabDoctor, setRepLabDoctor] = useState('');
+  const [repAtt, setRepAtt] = useState<StoredMediaAttachment | undefined>(undefined);
+
+  // Settlement / Clear Payment Modal
+  const [settleTarget, setSettleTarget] = useState<{
+    episodeId: string;
+    payerName: string;
+    billIds: string[];
+    amount: number;
+  } | null>(null);
+  const [settleClearedBy, setSettleClearedBy] = useState('परिवार केंद्रीय कोष');
+  const [settleDate, setSettleDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [settleMode, setSettleMode] = useState<'upi' | 'cash'>('upi');
+  const [settleNote, setSettleNote] = useState('');
+  const [syncSettleToFamilyTxn, setSyncSettleToFamilyTxn] = useState(false);
+
+  // ========================================================
+  // HANDLERS: EPISODES
+  // ========================================================
   const handleAddEpisode = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!epTitle || !hospitalName) return;
+    if (!epTitle.trim() || !hospitalName.trim()) return;
 
+    const matchedMember = members.find((m) => m.name === patientName);
     const newEp: HospitalEpisode = {
       id: `ep-${Date.now()}`,
-      title: epTitle,
+      title: epTitle.trim(),
+      patientMemberId: matchedMember?.id,
       patientName,
       episodeType,
-      hospitalName,
-      doctorName: doctorName || 'वरिष्ठ चिकित्सक',
-      startDate: new Date().toISOString().split('T')[0],
+      hospitalName: hospitalName.trim(),
+      doctorName: doctorName.trim() || 'वरिष्ठ चिकित्सक',
+      startDate: epStartDate,
       status: 'ongoing',
       hasInsurance,
       insuranceClaimedAmount: 0,
-      bills: []
+      bills: [],
+      reports: [],
     };
 
     setEpisodes([newEp, ...episodes]);
+    setSelectedMemberFilter(patientName);
     setSelectedEpId(newEp.id);
+    setHubTab('episodes');
     setIsAddEpOpen(false);
     setEpTitle('');
     setHospitalName('');
     setDoctorName('');
   };
 
-  const handleAddBill = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeEp || !billTitle || !billAmount) return;
-
-    const newBill: HospitalBill = {
-      id: `b-${Date.now()}`,
-      title: billTitle,
-      category: billCategory,
-      amount: Number(billAmount),
-      date: new Date().toISOString().split('T')[0],
-      isInsuranceClaimable: isClaimable
-    };
-
-    const updated = {
-      ...activeEp,
-      bills: [newBill, ...activeEp.bills]
-    };
-
-    setEpisodes(episodes.map(ep => ep.id === activeEp.id ? updated : ep));
-    setIsAddBillOpen(false);
-    setBillTitle('');
-    setBillAmount('');
+  const handleDeleteEpisode = (epId: string) => {
+    if (!confirm('क्या आप इस पूरे अस्पताल एपिसोड और इसके सभी बिल/रिपोर्ट हटाना चाहते हैं?')) return;
+    const remaining = episodes.filter((e) => e.id !== epId);
+    setEpisodes(remaining);
+    if (selectedEpId === epId) {
+      setSelectedEpId(remaining[0]?.id || '');
+    }
   };
 
-  const totalHospitalBills = activeEp?.bills.reduce((sum, b) => sum + b.amount, 0) || 0;
-  const netFamilyKharcha = Math.max(0, totalHospitalBills - (activeEp?.insuranceClaimedAmount || 0));
+  const openEditEpMeta = () => {
+    if (!activeEp) return;
+    setEditEpStatus(activeEp.status);
+    setEditEpInsuranceAmt(activeEp.insuranceClaimedAmount || 0);
+    setEditEpDischargeDate(activeEp.dischargeDate || '');
+    setIsEditEpMetaOpen(true);
+  };
+
+  const saveEditEpMeta = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEp) return;
+    setEpisodes(
+      episodes.map((ep) =>
+        ep.id === activeEp.id
+          ? {
+              ...ep,
+              status: editEpStatus,
+              insuranceClaimedAmount: Number(editEpInsuranceAmt || 0),
+              dischargeDate: editEpDischargeDate || undefined,
+            }
+          : ep
+      )
+    );
+    setIsEditEpMetaOpen(false);
+  };
+
+  // ========================================================
+  // HANDLERS: CUSTOM CATEGORIES
+  // ========================================================
+  const handleCreateCustomCategory = () => {
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) return;
+    const newId = `custom_${trimmed.toLowerCase().replace(/[^a-z0-9]+/gi, '_')}_${Date.now().toString().slice(-4)}`;
+    const newCat: BillCategoryDef = {
+      id: newId,
+      label: `🏷️ ${trimmed}`,
+      isCustom: true,
+    };
+    setCustomCategories([...customCategories, newCat]);
+    setBillCategory(newId);
+    setNewCategoryName('');
+    setIsCreatingCategory(false);
+  };
+
+  // ========================================================
+  // HANDLERS: BILLS (ADD / EDIT / DELETE)
+  // ========================================================
+  const openAddBillModal = (existing?: HospitalBill) => {
+    if (existing) {
+      setEditingBillId(existing.id);
+      setBillTitle(existing.title);
+      setBillCategory(existing.category);
+      setBillAmount(existing.amount);
+      setBillDate(existing.date);
+      setBillNotes(existing.notes || '');
+      setIsClaimable(existing.isInsuranceClaimable);
+      setBillPaymentMode(existing.paymentMode || 'upi');
+      setBillSettlementStatus(existing.settlementStatus || 'settled');
+      setBillReceiptAtt(existing.billAttachment);
+      setBillReportAtt(existing.reportAttachment);
+
+      if (existing.paidByType === 'insurance_cashless') {
+        setBillPaidBySelect('INSURANCE');
+      } else if (existing.paidByType === 'other_person') {
+        setBillPaidBySelect('OTHER');
+        setBillOtherPayerName(existing.paidByName || '');
+      } else if (existing.paidByType === 'member' && existing.paidById) {
+        setBillPaidBySelect(existing.paidById);
+      } else {
+        setBillPaidBySelect('CENTRAL_FUND');
+      }
+    } else {
+      setEditingBillId(null);
+      setBillTitle('');
+      setBillCategory('pharmacy_medicine');
+      setBillAmount('');
+      setBillDate(new Date().toISOString().split('T')[0]);
+      setBillNotes('');
+      setIsClaimable(true);
+      setBillPaidBySelect('CENTRAL_FUND');
+      setBillOtherPayerName('');
+      setBillPaymentMode('upi');
+      setBillSettlementStatus('settled');
+      setBillReceiptAtt(undefined);
+      setBillReportAtt(undefined);
+    }
+    setIsCreatingCategory(false);
+    setIsBillModalOpen(true);
+  };
+
+  const handleBillPayerChange = (val: string) => {
+    setBillPaidBySelect(val);
+    if (val === 'CENTRAL_FUND' || val === 'INSURANCE') {
+      setBillSettlementStatus('settled');
+      if (val === 'INSURANCE') setBillPaymentMode('insurance');
+    } else {
+      // Personal payment by a member or friend/relative -> default to pending return so it can be cleared later
+      setBillSettlementStatus('pending');
+    }
+  };
+
+  const handleSaveBill = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEp || !billTitle.trim() || !billAmount) return;
+
+    let paidByType: PaidByType = 'central_fund';
+    let paidById: string | undefined;
+    let paidByName = 'परिवार केंद्रीय कोष';
+
+    if (billPaidBySelect === 'INSURANCE') {
+      paidByType = 'insurance_cashless';
+      paidByName = 'बीमा कंपनी (Cashless)';
+    } else if (billPaidBySelect === 'OTHER') {
+      paidByType = 'other_person';
+      paidByName = billOtherPayerName.trim() || 'अन्य व्यक्ति';
+    } else if (billPaidBySelect !== 'CENTRAL_FUND') {
+      const m = members.find((mem) => mem.id === billPaidBySelect);
+      paidByType = 'member';
+      paidById = m?.id;
+      paidByName = m?.name || 'परिवार सदस्य';
+    }
+
+    const billId = editingBillId || `b-${Date.now()}`;
+    const newBill: HospitalBill = {
+      id: billId,
+      title: billTitle.trim(),
+      category: billCategory,
+      amount: Number(billAmount),
+      date: billDate,
+      isInsuranceClaimable: isClaimable,
+      notes: billNotes.trim() || undefined,
+      paidByType,
+      paidById,
+      paidByName,
+      paymentMode: billPaymentMode,
+      settlementStatus: billSettlementStatus,
+      settledDate: billSettlementStatus === 'settled' ? billDate : undefined,
+      billAttachment: billReceiptAtt,
+      reportAttachment: billReportAtt,
+    };
+
+    const updatedBills = editingBillId
+      ? activeEp.bills.map((b) => (b.id === editingBillId ? newBill : b))
+      : [newBill, ...activeEp.bills];
+
+    // If a Test Report was attached directly to the bill, ensure it also stays synced in ep.reports!
+    let updatedReports = [...(activeEp.reports || [])];
+    updatedReports = updatedReports.filter((r) => r.linkedBillId !== billId);
+    if (billReportAtt) {
+      const inferredType: DailyReportType =
+        billCategory === 'radiology_scans'
+          ? 'radiology_scan'
+          : billCategory === 'doctor_consultation'
+          ? 'doctor_prescription'
+          : 'blood_pathology';
+      updatedReports.unshift({
+        id: `rep-bill-${billId}`,
+        date: billDate,
+        title: `${billTitle.trim()} (बिल के साथ संलग्न रिपोर्ट)`,
+        reportType: inferredType,
+        findings: billNotes.trim() || undefined,
+        attachment: billReportAtt,
+        linkedBillId: billId,
+      });
+    }
+
+    setEpisodes(
+      episodes.map((ep) =>
+        ep.id === activeEp.id
+          ? { ...ep, bills: updatedBills, reports: updatedReports }
+          : ep
+      )
+    );
+
+    setIsBillModalOpen(false);
+  };
+
+  const handleDeleteBill = (billId: string) => {
+    if (!activeEp || !confirm('क्या आप इस बिल को हटाना चाहते हैं?')) return;
+    setEpisodes(
+      episodes.map((ep) =>
+        ep.id === activeEp.id
+          ? {
+              ...ep,
+              bills: ep.bills.filter((b) => b.id !== billId),
+              reports: (ep.reports || []).filter((r) => r.linkedBillId !== billId),
+            }
+          : ep
+      )
+    );
+  };
+
+  // ========================================================
+  // HANDLERS: DAILY REPORTS (DATE-WISE INSIDE EPISODE)
+  // ========================================================
+  const openAddReportModal = () => {
+    setRepDate(new Date().toISOString().split('T')[0]);
+    setRepTitle('');
+    setRepType('blood_pathology');
+    setRepFindings('');
+    setRepLabDoctor('');
+    setRepAtt(undefined);
+    setIsReportModalOpen(true);
+  };
+
+  const handleSaveDailyReport = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEp || !repTitle.trim()) return;
+
+    const newReport: EpisodeDailyReport = {
+      id: `rep-${Date.now()}`,
+      date: repDate,
+      title: repTitle.trim(),
+      reportType: repType,
+      findings: repFindings.trim() || undefined,
+      labOrDoctor: repLabDoctor.trim() || undefined,
+      attachment: repAtt,
+    };
+
+    setEpisodes(
+      episodes.map((ep) =>
+        ep.id === activeEp.id
+          ? { ...ep, reports: [newReport, ...(ep.reports || [])] }
+          : ep
+      )
+    );
+    setIsReportModalOpen(false);
+  };
+
+  const handleDeleteReport = (repId: string) => {
+    if (!activeEp || !confirm('क्या आप इस रिपोर्ट रिकॉर्ड को हटाना चाहते हैं?')) return;
+    setEpisodes(
+      episodes.map((ep) =>
+        ep.id === activeEp.id
+          ? { ...ep, reports: (ep.reports || []).filter((r) => r.id !== repId) }
+          : ep
+      )
+    );
+  };
+
+  // ========================================================
+  // HANDLERS: PAYER SETTLEMENT (CLEAR PAYMENT)
+  // ========================================================
+  const openSettleModal = (
+    episodeId: string,
+    payerName: string,
+    billIds: string[],
+    amount: number
+  ) => {
+    setSettleTarget({ episodeId, payerName, billIds, amount });
+    setSettleClearedBy('परिवार केंद्रीय कोष');
+    setSettleDate(new Date().toISOString().split('T')[0]);
+    setSettleMode('upi');
+    setSettleNote(`${payerName} को अस्पताल बिल का भुगतान वापस क्लियर किया गया`);
+    setSyncSettleToFamilyTxn(false);
+  };
+
+  const confirmSettlePayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settleTarget) return;
+
+    setEpisodes(
+      episodes.map((ep) => {
+        if (ep.id !== settleTarget.episodeId) return ep;
+        return {
+          ...ep,
+          bills: ep.bills.map((b) =>
+            settleTarget.billIds.includes(b.id)
+              ? {
+                  ...b,
+                  settlementStatus: 'settled',
+                  settledDate: settleDate,
+                  settledBy: settleClearedBy,
+                  settlementNote: settleNote.trim() || undefined,
+                }
+              : b
+          ),
+        };
+      })
+    );
+
+    if (syncSettleToFamilyTxn && settleTarget.amount > 0) {
+      try {
+        addTransaction({
+          type: 'expense',
+          category: 'medical',
+          amount: settleTarget.amount,
+          mode: settleMode === 'cash' ? 'offline' : 'online',
+          note: `[अस्पताल बिल क्लियरेंस] ${settleTarget.payerName} को भुगतान (${settleClearedBy}) - ${settleNote}`,
+          txn_date: settleDate,
+          member_id: members[0]?.id || 'm-ankush',
+        });
+      } catch (err) {
+        console.error('Error syncing medical settlement to family txn', err);
+      }
+    }
+
+    setSettleTarget(null);
+  };
+
+  // Routine Tests Settlement helper
+  const handleSettleRoutineTest = (testId: string) => {
+    const t = routineTests.find((item) => item.id === testId);
+    if (!t) return;
+    if (!confirm(`क्या ${t.paidByName || 'भुगतानकर्ता'} को ₹${t.amount} वापस क्लियर (Settled) मार्क करना है?`)) {
+      return;
+    }
+    setRoutineTests(
+      routineTests.map((item) =>
+        item.id === testId
+          ? {
+              ...item,
+              settlementStatus: 'settled',
+              settledDate: new Date().toISOString().split('T')[0],
+              settledBy: 'परिवार कोष',
+            }
+          : item
+      )
+    );
+  };
+
+  // ========================================================
+  // COMPUTED SUMMARIES
+  // ========================================================
+  const memberCumulativeSummary = useMemo(() => {
+    const targetEps = filteredEpisodes;
+    const totalSpent = targetEps.reduce(
+      (sum, ep) => sum + ep.bills.reduce((bs, b) => bs + b.amount, 0),
+      0
+    );
+    const totalClaimed = targetEps.reduce((sum, ep) => sum + (ep.insuranceClaimedAmount || 0), 0);
+    const pendingClearanceBills = targetEps.reduce(
+      (sum, ep) =>
+        sum +
+        ep.bills
+          .filter((b) => b.settlementStatus === 'pending')
+          .reduce((bs, b) => bs + b.amount, 0),
+      0
+    );
+    const activeMedsCount = medicines.filter(
+      (m) =>
+        m.status === 'active' &&
+        (selectedMemberFilter === 'ALL' ? true : m.memberName === selectedMemberFilter)
+    ).length;
+    const testsCount = routineTests.filter((t) =>
+      selectedMemberFilter === 'ALL' ? true : t.memberName === selectedMemberFilter
+    ).length;
+
+    return {
+      episodeCount: targetEps.length,
+      totalSpent,
+      totalClaimed,
+      netSpent: Math.max(0, totalSpent - totalClaimed),
+      pendingClearanceBills,
+      activeMedsCount,
+      testsCount,
+    };
+  }, [filteredEpisodes, medicines, routineTests, selectedMemberFilter]);
+
+  const activeEpTotals = useMemo(() => {
+    if (!activeEp) return { totalBills: 0, netFamilyKharcha: 0, payers: [], reportsByDate: [] as [string, EpisodeDailyReport[]][] };
+    const totalBills = activeEp.bills.reduce((sum, b) => sum + b.amount, 0);
+    const netFamilyKharcha = Math.max(0, totalBills - (activeEp.insuranceClaimedAmount || 0));
+    const payers = computeEpisodePayerSummaries(activeEp.bills);
+
+    // Group reports date-wise (descending)
+    const byDateMap = new Map<string, EpisodeDailyReport[]>();
+    (activeEp.reports || []).forEach((rep) => {
+      const list = byDateMap.get(rep.date) || [];
+      list.push(rep);
+      byDateMap.set(rep.date, list);
+    });
+    const reportsByDate = Array.from(byDateMap.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+
+    return { totalBills, netFamilyKharcha, payers, reportsByDate };
+  }, [activeEp]);
+
+  // Cross-episode pending settlements (all pending bills across visible episodes)
+  const crossEpisodePendingGroups = useMemo(() => {
+    const groups: {
+      epId: string;
+      epTitle: string;
+      patientName: string;
+      payerName: string;
+      pendingAmount: number;
+      billCount: number;
+      billIds: string[];
+    }[] = [];
+
+    filteredEpisodes.forEach((ep) => {
+      const payers = computeEpisodePayerSummaries(ep.bills).filter((p) => p.pendingAmount > 0);
+      payers.forEach((p) => {
+        groups.push({
+          epId: ep.id,
+          epTitle: ep.title,
+          patientName: ep.patientName,
+          payerName: p.payerName,
+          pendingAmount: p.pendingAmount,
+          billCount: p.pendingBillIds.length,
+          billIds: p.pendingBillIds,
+        });
+      });
+    });
+
+    return groups;
+  }, [filteredEpisodes]);
 
   return (
     <div className="space-y-4">
-      {/* Top Banner */}
+      {/* 1. MASTER BANNER & MEMBER PROFILE FILTER */}
       <div className="bg-navy text-paper p-4 rounded-2xl shadow-sm space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="p-2 bg-coral/20 text-coral-light rounded-xl">
               <HeartPulse size={20} />
             </span>
             <div>
-              <h2 className="text-base font-bold font-serif">Hospital & Medical Episodes</h2>
-              <p className="text-[11px] text-paper-dim/80">सर्जरी, डिलीवरी, अस्पताल भर्ती बिल व इंश्योरेंस क्लेम हिसाब</p>
+              <h2 className="text-base font-bold font-serif">
+                अस्पताल, रिपोर्ट व पारिवारिक स्वास्थ्य हब
+              </h2>
+              <p className="text-[11px] text-paper-dim/80">
+                सदस्यवार एपिसोड, बिल-रिपोर्ट (फ़ोटो/PDF), भुगतानकर्ता क्लियरेंस, नियमित दवाइयाँ व ताज़ा जाँच
+              </p>
             </div>
           </div>
+
           <button
-            onClick={() => setIsAddEpOpen(true)}
-            className="px-3 py-1.5 bg-gold text-navy text-xs font-bold rounded-xl flex items-center gap-1 hover:bg-gold-light active:scale-95 transition-all shadow-sm"
+            type="button"
+            onClick={() => {
+              if (selectedMemberFilter !== 'ALL') setPatientName(selectedMemberFilter);
+              setIsAddEpOpen(true);
+            }}
+            className="px-3 py-1.5 bg-gold text-navy text-xs font-bold rounded-xl flex items-center gap-1 hover:bg-gold-light active:scale-95 transition-all shadow-sm cursor-pointer"
           >
-            <Plus size={15} /> नया एपिसोड
+            <Plus size={15} /> नया अस्पताल एपिसोड
           </button>
         </div>
 
-        {/* Episode Selector */}
-        <div className="flex gap-2 overflow-x-auto pb-1 text-xs pt-1 border-t border-navy-light/40">
-          {episodes.map(ep => (
+        {/* Family Member Selector Bar */}
+        <div className="space-y-1 pt-1 border-t border-navy-light/40">
+          <span className="text-[10px] text-paper-dim/70 font-bold uppercase flex items-center gap-1">
+            <Users size={11} /> परिवार के सदस्य चुनें (सदस्यवार 2-3 एपिसोड, दवा व जाँच देखने हेतु):
+          </span>
+          <div className="flex gap-1.5 overflow-x-auto pb-1 text-xs">
             <button
-              key={ep.id}
-              onClick={() => setSelectedEpId(ep.id)}
-              className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition-all ${
-                selectedEpId === ep.id ? 'bg-gold text-navy shadow-sm' : 'bg-navy-light/50 text-paper-dim hover:bg-navy-light'
+              type="button"
+              onClick={() => setSelectedMemberFilter('ALL')}
+              className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition-all cursor-pointer ${
+                selectedMemberFilter === 'ALL'
+                  ? 'bg-gold text-navy shadow-sm'
+                  : 'bg-navy-light/50 text-paper-dim hover:bg-navy-light'
               }`}
             >
-              🏥 {ep.patientName}: {ep.title}
+              👨‍👩‍👧‍👦 सभी सदस्य ({episodes.length} एपिसोड)
             </button>
-          ))}
+            {members.map((m) => {
+              const epCount = episodes.filter((e) => e.patientName === m.name).length;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setSelectedMemberFilter(m.name)}
+                  className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${
+                    selectedMemberFilter === m.name
+                      ? 'bg-gold text-navy shadow-sm'
+                      : 'bg-navy-light/50 text-paper-dim hover:bg-navy-light'
+                  }`}
+                >
+                  <span>{m.name.split(' ')[0]}</span>
+                  {epCount > 0 && (
+                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                      selectedMemberFilter === m.name ? 'bg-navy text-gold' : 'bg-white/15 text-paper'
+                    }`}>
+                      {epCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Active Episode Metrics */}
-        {activeEp && (
-          <div className="grid grid-cols-3 gap-2 pt-1 border-t border-navy-light/40 text-center">
-            <div className="bg-navy-light/40 p-2 rounded-xl">
-              <p className="text-[10px] text-paper-dim/70">कुल अस्पताल बिल</p>
-              <Mono className="text-sm font-bold text-coral-light">₹{totalHospitalBills.toLocaleString('en-IN')}</Mono>
-            </div>
-            <div className="bg-navy-light/40 p-2 rounded-xl">
-              <p className="text-[10px] text-paper-dim/70">बीमा क्लेम मिला</p>
-              <Mono className="text-sm font-bold text-green">₹{activeEp.insuranceClaimedAmount.toLocaleString('en-IN')}</Mono>
-            </div>
-            <div className="bg-navy-light/40 p-2 rounded-xl">
-              <p className="text-[10px] text-paper-dim/70">जेब से लगा शुद्ध ख़र्च</p>
-              <Mono className="text-sm font-bold text-gold">₹{netFamilyKharcha.toLocaleString('en-IN')}</Mono>
-            </div>
+        {/* Cumulative Member Summary Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-navy-light/40 text-center">
+          <div className="bg-navy-light/40 p-2 rounded-xl">
+            <p className="text-[10px] text-paper-dim/70">कुल एपिसोड</p>
+            <Mono className="text-sm font-bold text-paper">{memberCumulativeSummary.episodeCount}</Mono>
+            <span className="text-[9px] text-paper-dim/70 block">
+              💊 {memberCumulativeSummary.activeMedsCount} दवा • 🧪 {memberCumulativeSummary.testsCount} जाँच
+            </span>
           </div>
-        )}
+          <div className="bg-navy-light/40 p-2 rounded-xl">
+            <p className="text-[10px] text-paper-dim/70">कुल अस्पताल खर्च</p>
+            <Mono className="text-sm font-bold text-coral-light">
+              ₹{memberCumulativeSummary.totalSpent.toLocaleString('en-IN')}
+            </Mono>
+            <span className="text-[9px] text-emerald-300 block">
+              बीमा: ₹{memberCumulativeSummary.totalClaimed.toLocaleString('en-IN')}
+            </span>
+          </div>
+          <div className="bg-navy-light/40 p-2 rounded-xl">
+            <p className="text-[10px] text-paper-dim/70">शुद्ध पारिवारिक खर्च</p>
+            <Mono className="text-sm font-bold text-gold">
+              ₹{memberCumulativeSummary.netSpent.toLocaleString('en-IN')}
+            </Mono>
+          </div>
+          <div className="bg-navy-light/40 p-2 rounded-xl">
+            <p className="text-[10px] text-paper-dim/70">लौटाना बकाया (Pending)</p>
+            <Mono className={`text-sm font-bold ${memberCumulativeSummary.pendingClearanceBills > 0 ? 'text-amber-300' : 'text-green'}`}>
+              ₹{memberCumulativeSummary.pendingClearanceBills.toLocaleString('en-IN')}
+            </Mono>
+          </div>
+        </div>
       </div>
 
-      {episodes.length === 0 && (
-        <div className="bg-paper border border-paper-dim rounded-2xl p-8 text-center shadow-sm space-y-3">
-          <div className="w-12 h-12 rounded-full bg-paper-dim/50 flex items-center justify-center mx-auto text-ink-muted">
-            <HeartPulse size={24} />
-          </div>
-          <h3 className="text-sm font-bold text-ink">कोई मेडिकल एपिसोड दर्ज नहीं है</h3>
-          <p className="text-xs text-ink-muted max-w-xs mx-auto">
-            परिवार के किसी सदस्य की सर्जरी, डिलीवरी या अस्पताल भर्ती व मेडिकल बिल ट्रैक करने के लिए एपिसोड जोड़ें।
-          </p>
-          <button
-            onClick={() => setIsAddEpOpen(true)}
-            className="mt-2 px-4 py-2 bg-gold text-navy text-xs font-bold rounded-xl inline-flex items-center gap-1 hover:bg-gold-light"
-          >
-            <Plus size={15} /> नया एपिसोड जोड़ें
-          </button>
-        </div>
+      {/* 2. HUB SECTION SWITCHER (Episodes vs Regular Medicines vs Routine Tests vs Global Pending Settlements) */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-paper p-1.5 rounded-2xl border border-paper-dim shadow-xs">
+        <button
+          type="button"
+          onClick={() => setHubTab('episodes')}
+          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+            hubTab === 'episodes' ? 'bg-navy text-gold shadow-xs' : 'text-ink-muted hover:text-ink'
+          }`}
+        >
+          <HeartPulse size={14} />
+          <span>🏥 एपिसोड ({filteredEpisodes.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setHubTab('medicines')}
+          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+            hubTab === 'medicines' ? 'bg-navy text-gold shadow-xs' : 'text-ink-muted hover:text-ink'
+          }`}
+        >
+          <Pill size={14} />
+          <span>💊 नियमित दवा ({memberCumulativeSummary.activeMedsCount})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setHubTab('routine_tests')}
+          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+            hubTab === 'routine_tests' ? 'bg-navy text-gold shadow-xs' : 'text-ink-muted hover:text-ink'
+          }`}
+        >
+          <TestTube2 size={14} />
+          <span>🧪 ताज़ा जाँच ({memberCumulativeSummary.testsCount})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setHubTab('settlements')}
+          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+            hubTab === 'settlements' ? 'bg-navy text-gold shadow-xs' : 'text-ink-muted hover:text-ink'
+          }`}
+        >
+          <Wallet size={14} />
+          <span>💳 बकाया क्लियर ({crossEpisodePendingGroups.length})</span>
+        </button>
+      </div>
+
+      {/* 3. TAB CONTENT */}
+      {hubTab === 'medicines' && (
+        <MemberHealthPanels
+          mode="medicines"
+          members={members}
+          selectedMemberName={selectedMemberFilter}
+          medicines={medicines}
+          routineTests={routineTests}
+          onSaveMedicine={(med) => {
+            setMedicines((prev) =>
+              prev.some((m) => m.id === med.id) ? prev.map((m) => (m.id === med.id ? med : m)) : [med, ...prev]
+            );
+          }}
+          onToggleMedicineStatus={(id) => {
+            setMedicines((prev) =>
+              prev.map((m) => (m.id === id ? { ...m, status: m.status === 'active' ? 'stopped' : 'active' } : m))
+            );
+          }}
+          onDeleteMedicine={(id) => setMedicines((prev) => prev.filter((m) => m.id !== id))}
+          onSaveRoutineTest={() => {}}
+          onSettleRoutineTest={handleSettleRoutineTest}
+          onDeleteRoutineTest={() => {}}
+          onPreviewAttachment={setPreviewAttachment}
+        />
       )}
 
-      {activeEp && (
-        <div className="space-y-3">
-          {/* Active Episode Hospital Header */}
-          <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-2">
-            <div className="flex justify-between items-start">
-              <div>
-                <span className="px-2 py-0.5 bg-paper-dim text-ink text-[10px] font-bold rounded uppercase">
-                  मरीज़: <strong>{activeEp.patientName}</strong> • {activeEp.episodeType}
-                </span>
-                <h3 className="text-sm font-bold text-ink mt-1">{activeEp.title}</h3>
-                <p className="text-xs text-ink-muted">अस्पताल: <strong>{activeEp.hospitalName}</strong></p>
-                <p className="text-xs text-ink-muted">डॉक्टर: <strong>{activeEp.doctorName}</strong></p>
-              </div>
+      {hubTab === 'routine_tests' && (
+        <MemberHealthPanels
+          mode="routine_tests"
+          members={members}
+          selectedMemberName={selectedMemberFilter}
+          medicines={medicines}
+          routineTests={routineTests}
+          onSaveMedicine={() => {}}
+          onToggleMedicineStatus={() => {}}
+          onDeleteMedicine={() => {}}
+          onSaveRoutineTest={(test) => setRoutineTests((prev) => [test, ...prev])}
+          onSettleRoutineTest={handleSettleRoutineTest}
+          onDeleteRoutineTest={(id) => setRoutineTests((prev) => prev.filter((t) => t.id !== id))}
+          onPreviewAttachment={setPreviewAttachment}
+        />
+      )}
 
-              <div className="text-right">
-                <span className={`px-2 py-1 rounded-lg text-xs font-bold ${
-                  activeEp.status === 'recovered' ? 'bg-green/15 text-green' : 'bg-gold/20 text-gold-dark'
-                }`}>
-                  {activeEp.status === 'recovered' ? '✓ स्वस्थ' : 'इलाज जारी'}
-                </span>
-                {activeEp.hasInsurance && (
-                  <p className="text-[10px] text-green font-semibold mt-1">🛡️ मेडिक्लेम पॉलिसी कवर</p>
-                )}
-              </div>
-            </div>
+      {hubTab === 'settlements' && (
+        <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-3">
+          <div>
+            <h3 className="text-xs sm:text-sm font-bold text-ink flex items-center gap-1.5">
+              <Wallet size={16} className="text-amber-600" />
+              <span>किसने भुगतान किया — सभी बकाया क्लियरेंस ({crossEpisodePendingGroups.length})</span>
+            </h3>
+            <p className="text-[11px] text-ink-muted">
+              अस्पताल भर्ती या जाँच के समय जिन सदस्यों या रिश्तेदारों ने अपनी जेब से बिल दिया है, उन्हें यहाँ से 1-क्लिक में क्लियर (चुकता) करें।
+            </p>
           </div>
 
-          {/* Bills List */}
-          <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-3">
-            <div className="flex justify-between items-center">
-              <h3 className="text-xs font-bold text-ink uppercase tracking-wider">
-                अस्पताल के सभी बिल व रसीदें ({activeEp.bills.length})
-              </h3>
-              <button
-                onClick={() => setIsAddBillOpen(true)}
-                className="px-3 py-1 bg-gold text-navy text-xs font-bold rounded-xl flex items-center gap-1 hover:bg-gold-light"
-              >
-                <Plus size={14} /> + बिल जोड़ें
-              </button>
+          {crossEpisodePendingGroups.length === 0 ? (
+            <div className="text-center py-8 text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 rounded-xl border border-emerald-500/20">
+              ✅ बहुत बढ़िया! सभी अस्पताल बिलों का आपसी भुगतान पूरी तरह क्लियर है। कोई बकाया शेष नहीं है।
             </div>
-
+          ) : (
             <div className="space-y-2">
-              {activeEp.bills.map(b => (
-                <div key={b.id} className="flex items-center justify-between p-2.5 bg-paper rounded-xl border border-paper-dim text-xs">
+              {crossEpisodePendingGroups.map((g, idx) => (
+                <div
+                  key={`${g.epId}-${g.payerName}-${idx}`}
+                  className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2"
+                >
                   <div>
-                    <span className="px-1.5 py-0.2 bg-paper-dim text-ink-muted text-[10px] font-bold rounded uppercase">
-                      {b.category.replace('_', ' ')}
-                    </span>
-                    <h4 className="font-bold text-ink mt-0.5">{b.title}</h4>
-                    <p className="text-[10px] text-ink-muted">{b.date} {b.isInsuranceClaimable ? '• बीमा में मान्य' : '• बीमा में अमान्य'}</p>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-bold text-ink">👤 {g.payerName}</span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-paper-dim text-ink-muted font-semibold">
+                        मरीज़: {g.patientName} ({g.epTitle})
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-ink-muted mt-0.5">{g.billCount} बकाया बिल लौटाने शेष हैं</p>
                   </div>
-                  <Mono className="font-bold text-sm text-coral">₹{b.amount.toLocaleString('en-IN')}</Mono>
+
+                  <div className="flex items-center gap-2">
+                    <Mono className="text-sm font-black text-coral">₹{g.pendingAmount.toLocaleString('en-IN')}</Mono>
+                    <button
+                      type="button"
+                      onClick={() => openSettleModal(g.epId, g.payerName, g.billIds, g.pendingAmount)}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer shadow-xs"
+                    >
+                      ✓ पेमेंट क्लियर करें
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
-          </div>
+          )}
         </div>
       )}
 
-      {/* Add Episode Modal */}
+      {hubTab === 'episodes' && (
+        <div className="space-y-3">
+          {/* Episodes Switcher Pills (Shows all 2-3 episodes of selected member cleanly) */}
+          {filteredEpisodes.length > 0 && (
+            <div className="flex gap-2 overflow-x-auto pb-1 text-xs">
+              {filteredEpisodes.map((ep) => {
+                const epTotal = ep.bills.reduce((s, b) => s + b.amount, 0);
+                const isSelected = activeEp?.id === ep.id;
+                return (
+                  <button
+                    key={ep.id}
+                    type="button"
+                    onClick={() => setSelectedEpId(ep.id)}
+                    className={`px-3 py-2 rounded-xl font-bold whitespace-nowrap transition-all border text-left cursor-pointer ${
+                      isSelected
+                        ? 'bg-gold/15 border-gold text-ink shadow-xs'
+                        : 'bg-paper border-paper-dim text-ink-muted hover:border-gold/40'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span>🏥 {ep.title}</span>
+                      <span className="text-[10px] font-mono text-coral">₹{epTotal.toLocaleString('en-IN')}</span>
+                    </div>
+                    <div className="text-[9px] font-normal text-ink-muted">
+                      {ep.patientName} • {ep.startDate} • {ep.bills.length} बिल • {(ep.reports || []).length} रिपोर्ट
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {filteredEpisodes.length === 0 && (
+            <div className="bg-paper border border-paper-dim rounded-2xl p-8 text-center shadow-sm space-y-3">
+              <div className="w-12 h-12 rounded-full bg-paper-dim/50 flex items-center justify-center mx-auto text-ink-muted">
+                <HeartPulse size={24} />
+              </div>
+              <h3 className="text-sm font-bold text-ink">
+                {selectedMemberFilter === 'ALL'
+                  ? 'कोई मेडिकल एपिसोड दर्ज नहीं है'
+                  : `${selectedMemberFilter} के लिए कोई अस्पताल एपिसोड दर्ज नहीं है`}
+              </h3>
+              <p className="text-xs text-ink-muted max-w-sm mx-auto">
+                सर्जरी, डिलीवरी या अस्पताल भर्ती के सभी बिल, दिनांकवार रिपोर्ट (फ़ोटो/PDF) और किसने पैसे दिए यह ट्रैक करने के लिए नया एपिसोड जोड़ें।
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedMemberFilter !== 'ALL') setPatientName(selectedMemberFilter);
+                  setIsAddEpOpen(true);
+                }}
+                className="mt-2 px-4 py-2 bg-gold text-navy text-xs font-bold rounded-xl inline-flex items-center gap-1 hover:bg-gold-light cursor-pointer"
+              >
+                <Plus size={15} /> नया एपिसोड जोड़ें
+              </button>
+            </div>
+          )}
+
+          {activeEp && (
+            <div className="space-y-3">
+              {/* Active Episode Header Card */}
+              <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-3">
+                <div className="flex flex-wrap justify-between items-start gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-2 py-0.5 bg-paper-dim text-ink text-[10px] font-bold rounded uppercase">
+                        मरीज़: <strong>{activeEp.patientName}</strong>
+                      </span>
+                      <span className="px-2 py-0.5 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[10px] font-bold rounded">
+                        {activeEp.startDate} {activeEp.dischargeDate ? `➔ ${activeEp.dischargeDate}` : ''}
+                      </span>
+                    </div>
+                    <h3 className="text-sm sm:text-base font-bold text-ink mt-1">{activeEp.title}</h3>
+                    <p className="text-xs text-ink-muted">
+                      अस्पताल: <strong>{activeEp.hospitalName}</strong> • डॉक्टर: <strong>{activeEp.doctorName}</strong>
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col items-end gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[11px] font-bold ${
+                          activeEp.status === 'recovered'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : activeEp.status === 'discharged'
+                            ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                            : 'bg-gold/20 text-gold-dark'
+                        }`}
+                      >
+                        {activeEp.status === 'recovered'
+                          ? '✓ पूर्ण स्वस्थ'
+                          : activeEp.status === 'discharged'
+                          ? '🏠 डिस्चार्ज'
+                          : '🩺 इलाज जारी'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={openEditEpMeta}
+                        className="px-2 py-0.5 rounded-lg bg-paper-dim hover:bg-paper-dim/80 text-[10px] font-bold text-ink flex items-center gap-1 cursor-pointer"
+                        title="बीमा क्लेम व स्थिति बदलें"
+                      >
+                        <Edit3 size={11} /> बीमा/स्थिति
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => printEpisodePdfSummary(activeEp, allCategories)}
+                        className="px-2 py-0.5 rounded-lg bg-navy text-gold text-[10px] font-bold flex items-center gap-1 cursor-pointer hover:bg-navy-light"
+                        title="पूरा एपिसोड PDF में सेव करें"
+                      >
+                        <Printer size={11} /> PDF सेव
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteEpisode(activeEp.id)}
+                        className="p-1 rounded-lg text-ink-muted hover:text-coral hover:bg-coral/10 cursor-pointer"
+                        title="एपिसोड हटाएं"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                    {activeEp.hasInsurance && (
+                      <p className="text-[10px] text-emerald-600 font-semibold">
+                        🛡️ बीमा क्लेम मिला: ₹{(activeEp.insuranceClaimedAmount || 0).toLocaleString('en-IN')}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Episode Quick Totals */}
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-paper-dim/60 text-center text-xs">
+                  <div className="p-2 rounded-xl bg-paper-dim/25">
+                    <span className="text-[10px] text-ink-muted block">कुल बिल ({activeEp.bills.length})</span>
+                    <Mono className="font-bold text-coral">₹{activeEpTotals.totalBills.toLocaleString('en-IN')}</Mono>
+                  </div>
+                  <div className="p-2 rounded-xl bg-paper-dim/25">
+                    <span className="text-[10px] text-ink-muted block">बीमा से मिला</span>
+                    <Mono className="font-bold text-emerald-600">
+                      ₹{(activeEp.insuranceClaimedAmount || 0).toLocaleString('en-IN')}
+                    </Mono>
+                  </div>
+                  <div className="p-2 rounded-xl bg-paper-dim/25">
+                    <span className="text-[10px] text-ink-muted block">शुद्ध जेब खर्च</span>
+                    <Mono className="font-bold text-ink">₹{activeEpTotals.netFamilyKharcha.toLocaleString('en-IN')}</Mono>
+                  </div>
+                </div>
+
+                {/* Episode Internal 3 Tabs */}
+                <div className="grid grid-cols-3 gap-1.5 p-1 bg-paper-dim/40 rounded-xl text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setEpisodeInnerTab('bills')}
+                    className={`py-1.5 px-2 rounded-lg transition-all cursor-pointer ${
+                      episodeInnerTab === 'bills' ? 'bg-paper text-ink shadow-xs' : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    🧾 सभी बिल ({activeEp.bills.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEpisodeInnerTab('reports')}
+                    className={`py-1.5 px-2 rounded-lg transition-all cursor-pointer ${
+                      episodeInnerTab === 'reports' ? 'bg-paper text-ink shadow-xs' : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    🔬 दिनांकवार रिपोर्ट ({(activeEp.reports || []).length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEpisodeInnerTab('payers')}
+                    className={`py-1.5 px-2 rounded-lg transition-all cursor-pointer ${
+                      episodeInnerTab === 'payers' ? 'bg-paper text-ink shadow-xs' : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    💳 किसने दिया ({activeEpTotals.payers.length})
+                  </button>
+                </div>
+              </div>
+
+              {/* EPISODE INNER TAB 1: BILLS */}
+              {episodeInnerTab === 'bills' && (
+                <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-3">
+                  <div className="flex flex-wrap justify-between items-center gap-2">
+                    <h3 className="text-xs font-bold text-ink uppercase tracking-wider">
+                      अस्पताल के सभी बिल, रसीद व जाँच खर्च ({activeEp.bills.length})
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => openAddBillModal()}
+                      className="px-3 py-1.5 bg-gold text-navy text-xs font-bold rounded-xl flex items-center gap-1 hover:bg-gold-light cursor-pointer shadow-xs"
+                    >
+                      <Plus size={14} /> + नया बिल / खर्च जोड़ें
+                    </button>
+                  </div>
+
+                  {activeEp.bills.length === 0 ? (
+                    <div className="text-center py-6 text-xs text-ink-muted bg-paper-dim/20 rounded-xl">
+                      अभी कोई बिल नहीं जुड़ा है। ऊपर `+ नया बिल / खर्च जोड़ें` पर क्लिक करके बिल फ़ोटो/PDF व भुगतानकर्ता के साथ दर्ज करें।
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {activeEp.bills
+                        .slice()
+                        .sort((a, b) => b.date.localeCompare(a.date))
+                        .map((b) => (
+                          <div
+                            key={b.id}
+                            className="p-3 bg-paper rounded-xl border border-paper-dim text-xs space-y-2 hover:border-gold/40 transition-all"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="px-2 py-0.5 bg-paper-dim text-ink text-[10px] font-bold rounded">
+                                    {getCategoryLabel(b.category, allCategories)}
+                                  </span>
+                                  <span className="text-[10px] font-mono text-ink-muted">{b.date}</span>
+                                  {b.isInsuranceClaimable && (
+                                    <span className="text-[9px] text-emerald-600 font-semibold">• बीमा योग्य</span>
+                                  )}
+                                </div>
+                                <h4 className="font-bold text-ink text-sm mt-1">{b.title}</h4>
+                                {b.notes && <p className="text-[11px] text-ink-muted">{b.notes}</p>}
+                              </div>
+
+                              <div className="text-right shrink-0">
+                                <Mono className="font-bold text-sm text-coral block">
+                                  ₹{b.amount.toLocaleString('en-IN')}
+                                </Mono>
+                                <span className="text-[10px] text-ink-muted block">
+                                  भुगतान: <strong>{b.paidByName || 'परिवार कोष'}</strong>
+                                </span>
+                                {b.settlementStatus === 'pending' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openSettleModal(
+                                        activeEp.id,
+                                        b.paidByName || 'सदस्य',
+                                        [b.id],
+                                        b.amount
+                                      )
+                                    }
+                                    className="mt-0.5 text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 hover:bg-amber-500/30 cursor-pointer"
+                                  >
+                                    ⏳ चुकता बाकी — Clear करें
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] font-bold text-emerald-600 inline-flex items-center gap-0.5">
+                                    <CheckCircle2 size={10} /> क्लियर {b.settledDate ? `(${b.settledDate})` : ''}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Attachments + Edit/Delete */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-paper-dim/50">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {b.billAttachment && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewAttachment(b.billAttachment!)}
+                                    className="px-2 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer hover:bg-emerald-500/20"
+                                  >
+                                    <Eye size={11} /> बिल रसीद देखें
+                                  </button>
+                                )}
+                                {b.reportAttachment && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewAttachment(b.reportAttachment!)}
+                                    className="px-2 py-1 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer hover:bg-blue-500/20"
+                                  >
+                                    <Eye size={11} /> टेस्ट रिपोर्ट देखें
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openAddBillModal(b)}
+                                  className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-paper-dim cursor-pointer"
+                                  title="बिल बदलें"
+                                >
+                                  <Edit3 size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteBill(b.id)}
+                                  className="p-1.5 rounded-lg text-ink-muted hover:text-coral hover:bg-coral/10 cursor-pointer"
+                                  title="बिल हटाएं"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* EPISODE INNER TAB 2: DATE-WISE DAILY REPORTS */}
+              {episodeInnerTab === 'reports' && (
+                <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-3">
+                  <div className="flex flex-wrap justify-between items-center gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold text-ink uppercase tracking-wider">
+                        🔬 इस भर्ती / एपिसोड की दिनांकवार रिपोर्ट्स (Date-Wise Reports)
+                      </h3>
+                      <p className="text-[11px] text-ink-muted">
+                        भर्ती के दौरान हर दिन आने वाली ब्लड रिपोर्ट, X-Ray/MRI, डॉक्टर पर्चा व डिस्चार्ज समरी तारीख के अनुसार सुरक्षित रखें।
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openAddReportModal}
+                      className="px-3 py-1.5 bg-gold text-navy text-xs font-bold rounded-xl flex items-center gap-1 hover:bg-gold-light cursor-pointer shadow-xs"
+                    >
+                      <Plus size={14} /> + दैनिक रिपोर्ट जोड़ें
+                    </button>
+                  </div>
+
+                  {activeEpTotals.reportsByDate.length === 0 ? (
+                    <div className="text-center py-6 text-xs text-ink-muted bg-paper-dim/20 rounded-xl">
+                      इस एपिसोड के लिए अभी कोई दैनिक रिपोर्ट दर्ज नहीं है। ऊपर `+ दैनिक रिपोर्ट जोड़ें` से आज की रिपोर्ट अपलोड करें।
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {activeEpTotals.reportsByDate.map(([dateStr, dayReports]) => (
+                        <div key={dateStr} className="space-y-2">
+                          <div className="flex items-center gap-2 text-xs font-bold text-navy dark:text-gold bg-paper-dim/40 px-3 py-1 rounded-lg">
+                            <Calendar size={13} />
+                            <span>तारीख: {dateStr}</span>
+                            <span className="text-[10px] font-normal text-ink-muted">({dayReports.length} रिपोर्ट)</span>
+                          </div>
+
+                          <div className="space-y-2 pl-2 border-l-2 border-gold/40">
+                            {dayReports.map((rep) => (
+                              <div
+                                key={rep.id}
+                                className="p-3 rounded-xl bg-paper border border-paper-dim flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="space-y-0.5">
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-500/10 text-blue-700 dark:text-blue-300">
+                                    {getReportTypeLabel(rep.reportType)}
+                                  </span>
+                                  <h4 className="font-bold text-ink text-sm pt-0.5">{rep.title}</h4>
+                                  {rep.findings && <p className="text-[11px] text-ink-muted">निष्कर्ष: {rep.findings}</p>}
+                                  {rep.labOrDoctor && <p className="text-[10px] text-ink-muted">लैब/डॉक्टर: {rep.labOrDoctor}</p>}
+                                </div>
+
+                                <div className="flex items-center gap-1.5">
+                                  {rep.attachment && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewAttachment(rep.attachment!)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer hover:bg-blue-700"
+                                    >
+                                      <Eye size={13} /> रिपोर्ट देखें / PDF
+                                    </button>
+                                  )}
+                                  {!rep.linkedBillId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteReport(rep.id)}
+                                      className="p-1.5 rounded-lg text-ink-muted hover:text-coral hover:bg-coral/10 cursor-pointer"
+                                      title="हटाएं"
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* EPISODE INNER TAB 3: PAYER BREAKDOWN & SETTLEMENTS */}
+              {episodeInnerTab === 'payers' && (
+                <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-3">
+                  <div>
+                    <h3 className="text-xs font-bold text-ink uppercase tracking-wider">
+                      💳 किसने कितना भुगतान किया (Payer Breakdown & Clear Payment)
+                    </h3>
+                    <p className="text-[11px] text-ink-muted">
+                      इस एपिसोड में किस सदस्य या व्यक्ति ने कितना खर्च किया और किसे वापस पैसे देकर हिसाब क्लियर करना बाकी है।
+                    </p>
+                  </div>
+
+                  {activeEpTotals.payers.length === 0 ? (
+                    <div className="text-center py-6 text-xs text-ink-muted bg-paper-dim/20 rounded-xl">
+                      अभी कोई भुगतान दर्ज नहीं है।
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {activeEpTotals.payers.map((p) => (
+                        <div
+                          key={p.payerKey}
+                          className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                            p.pendingAmount > 0
+                              ? 'bg-amber-500/5 border-amber-500/30'
+                              : 'bg-emerald-500/5 border-emerald-500/25'
+                          }`}
+                        >
+                          <div>
+                            <h4 className="font-bold text-ink text-sm">{p.payerName}</h4>
+                            <p className="text-[11px] text-ink-muted">
+                              कुल बिल: {p.billCount} • कुल दिया: <strong className="font-mono">₹{p.totalPaid.toLocaleString('en-IN')}</strong> • क्लियर: <strong className="text-emerald-600 font-mono">₹{p.settledAmount.toLocaleString('en-IN')}</strong>
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {p.pendingAmount > 0 ? (
+                              <>
+                                <div className="text-right">
+                                  <span className="text-[10px] text-ink-muted block">लौटाना बाकी</span>
+                                  <Mono className="text-sm font-black text-coral">
+                                    ₹{p.pendingAmount.toLocaleString('en-IN')}
+                                  </Mono>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openSettleModal(activeEp.id, p.payerName, p.pendingBillIds, p.pendingAmount)
+                                  }
+                                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer shadow-xs"
+                                >
+                                  ✓ क्लियर करें
+                                </button>
+                              </>
+                            ) : (
+                              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold text-xs flex items-center gap-1">
+                                <CheckCircle2 size={13} /> पूर्ण क्लियर ✓
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL 1: ADD NEW EPISODE                                 */}
+      {/* ======================================================== */}
       {isAddEpOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
-          <div className="w-full max-w-sm bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-4">
-            <h3 className="text-sm font-bold text-ink">नया मेडिकल एपिसोड / बीमारी जोड़ें</h3>
+          <div className="w-full max-w-md bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-ink">🏥 नया अस्पताल एपिसोड / इलाज जोड़ें</h3>
+              <button type="button" onClick={() => setIsAddEpOpen(false)} className="text-ink-muted hover:text-ink cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
             <form onSubmit={handleAddEpisode} className="space-y-3 text-xs">
               <div>
-                <label className="block text-ink-muted mb-1">इलाज / बीमारी का शीर्षक</label>
+                <label className="block text-ink-muted font-bold mb-1">इलाज / बीमारी / भर्ती का शीर्षक</label>
                 <input
                   type="text"
-                  placeholder="उदा. पथरी ऑपरेशन या मोतियाबिंद"
+                  placeholder="उदा. डेंगू भर्ती / पथरी ऑपरेशन / डिलीवरी"
                   value={epTitle}
-                  onChange={e => setEpTitle(e.target.value)}
+                  onChange={(e) => setEpTitle(e.target.value)}
                   required
                   className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-ink-muted mb-1">मरीज़ (सदस्य)</label>
+                  <label className="block text-ink-muted font-bold mb-1">मरीज़ (परिवार सदस्य)</label>
                   <select
                     value={patientName}
-                    onChange={e => setPatientName(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                    onChange={(e) => setPatientName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
                   >
-                    {members.map(m => (
+                    {members.map((m) => (
                       <option key={m.id} value={m.name}>
                         {m.name} {m.relationship ? `(${m.relationship})` : ''}
                       </option>
@@ -296,53 +1386,74 @@ export function HospitalEpisodesModule() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-ink-muted mb-1">प्रकार</label>
+                  <label className="block text-ink-muted font-bold mb-1">इलाज का प्रकार</label>
                   <select
                     value={episodeType}
-                    onChange={e => setEpisodeType(e.target.value as any)}
+                    onChange={(e) => setEpisodeType(e.target.value as any)}
                     className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
                   >
-                    <option value="surgery">सर्जरी (Surgery)</option>
-                    <option value="hospitalization">भर्ती (Hospitalized)</option>
+                    <option value="hospitalization">अस्पताल भर्ती (Admission)</option>
+                    <option value="surgery">सर्जरी / ऑपरेशन</option>
                     <option value="pregnancy">डिलीवरी (Maternity)</option>
-                    <option value="chronic_care">गंभीर रोग (Chronic)</option>
+                    <option value="chronic_care">लंबा इलाज (Chronic)</option>
+                    <option value="opd_treatment">OPD / कंसल्टेशन</option>
                   </select>
                 </div>
               </div>
-              <div>
-                <label className="block text-ink-muted mb-1">अस्पताल का नाम</label>
-                <input
-                  type="text"
-                  placeholder="उदा. अपोलो / मेदांता / सिविल अस्पताल"
-                  value={hospitalName}
-                  onChange={e => setHospitalName(e.target.value)}
-                  required
-                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">अस्पताल / क्लिनिक नाम</label>
+                  <input
+                    type="text"
+                    placeholder="उदा. अपोलो / मेदांता"
+                    value={hospitalName}
+                    onChange={(e) => setHospitalName(e.target.value)}
+                    required
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  />
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">भर्ती / शुरू दिनांक</label>
+                  <input
+                    type="date"
+                    value={epStartDate}
+                    onChange={(e) => setEpStartDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  />
+                </div>
               </div>
               <div>
-                <label className="block text-ink-muted mb-1">मुख्य डॉक्टर का नाम</label>
+                <label className="block text-ink-muted font-bold mb-1">मुख्य डॉक्टर का नाम</label>
                 <input
                   type="text"
                   placeholder="उदा. डॉ. आर. के. गुप्ता"
                   value={doctorName}
-                  onChange={e => setDoctorName(e.target.value)}
+                  onChange={(e) => setDoctorName(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
                 />
               </div>
+              <label className="flex items-center gap-2 cursor-pointer font-semibold text-ink pt-1">
+                <input
+                  type="checkbox"
+                  checked={hasInsurance}
+                  onChange={(e) => setHasInsurance(e.target.checked)}
+                  className="rounded text-gold"
+                />
+                <span>हेल्थ इंश्योरेंस / आयुष्मान पॉलिसी लागू है</span>
+              </label>
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setIsAddEpOpen(false)}
-                  className="flex-1 py-2 rounded-xl bg-paper-dim text-ink font-semibold"
+                  className="flex-1 py-2 rounded-xl bg-paper-dim text-ink font-semibold cursor-pointer"
                 >
                   रद्द करें
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2 rounded-xl bg-gold text-navy font-bold hover:bg-gold-light"
+                  className="flex-1 py-2 rounded-xl bg-gold text-navy font-bold hover:bg-gold-light cursor-pointer"
                 >
-                  दर्ज करें
+                  एपिसोड बनाएं
                 </button>
               </div>
             </form>
@@ -350,69 +1461,498 @@ export function HospitalEpisodesModule() {
         </div>
       )}
 
-      {/* Add Bill Modal */}
-      {isAddBillOpen && (
+      {/* ======================================================== */}
+      {/* MODAL 2: EDIT EPISODE INSURANCE CLAIM & STATUS           */}
+      {/* ======================================================== */}
+      {isEditEpMetaOpen && activeEp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
           <div className="w-full max-w-sm bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-4">
-            <h3 className="text-sm font-bold text-ink">अस्पताल बिल / दवा पर्चा जोड़ें</h3>
-            <form onSubmit={handleAddBill} className="space-y-3 text-xs">
+            <h3 className="text-sm font-bold text-ink">🛡️ बीमा क्लेम व डिस्चार्ज स्थिति अपडेट</h3>
+            <form onSubmit={saveEditEpMeta} className="space-y-3 text-xs">
               <div>
-                <label className="block text-ink-muted mb-1">बिल का विवरण</label>
+                <label className="block text-ink-muted font-bold mb-1">इलाज की स्थिति</label>
+                <select
+                  value={editEpStatus}
+                  onChange={(e) => setEditEpStatus(e.target.value as any)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                >
+                  <option value="ongoing">🩺 इलाज / भर्ती जारी (Ongoing)</option>
+                  <option value="discharged">🏠 अस्पताल से डिस्चार्ज (Discharged)</option>
+                  <option value="recovered">✓ पूर्ण स्वस्थ (Recovered)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">बीमा क्लेम राशि जो मिल चुकी है (₹)</label>
                 <input
-                  type="text"
-                  placeholder="उदा. ब्लड टेस्ट व MRI स्कैन"
-                  value={billTitle}
-                  onChange={e => setBillTitle(e.target.value)}
-                  required
-                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  type="number"
+                  min="0"
+                  value={editEpInsuranceAmt}
+                  onChange={(e) => setEditEpInsuranceAmt(e.target.value === '' ? '' : Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-ink-muted mb-1">रकम (₹)</label>
-                  <input
-                    type="number"
-                    placeholder="8500"
-                    value={billAmount}
-                    onChange={e => setBillAmount(Number(e.target.value))}
-                    required
-                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-ink-muted mb-1">श्रेणी</label>
-                  <select
-                    value={billCategory}
-                    onChange={e => setBillCategory(e.target.value as any)}
-                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
-                  >
-                    <option value="surgery_operation">ऑपरेशन / सर्जरी</option>
-                    <option value="room_icu">रूम / बेड चार्ज</option>
-                    <option value="pharmacy_medicine">दवाइयां (Medicine)</option>
-                    <option value="lab_tests">जांच / टेस्ट</option>
-                    <option value="doctor_consultation">डॉक्टर फीस</option>
-                  </select>
-                </div>
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">डिस्चार्ज दिनांक (वैकल्पिक)</label>
+                <input
+                  type="date"
+                  value={editEpDischargeDate}
+                  onChange={(e) => setEditEpDischargeDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                />
               </div>
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsAddBillOpen(false)}
-                  className="flex-1 py-2 rounded-xl bg-paper-dim text-ink font-semibold"
+                  onClick={() => setIsEditEpMetaOpen(false)}
+                  className="flex-1 py-2 rounded-xl bg-paper-dim text-ink font-semibold cursor-pointer"
                 >
                   रद्द करें
                 </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2 rounded-xl bg-gold text-navy font-bold"
-                >
-                  बिल जोड़ें
+                <button type="submit" className="flex-1 py-2 rounded-xl bg-gold text-navy font-bold cursor-pointer">
+                  अपडेट करें
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* ======================================================== */}
+      {/* MODAL 3: ADD / EDIT BILL WITH CATEGORY CREATOR, MEDIA & PAYER */}
+      {/* ======================================================== */}
+      {isBillModalOpen && activeEp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
+          <div className="w-full max-w-lg bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-3 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-ink">
+                {editingBillId ? '✏️ अस्पताल बिल बदलें' : '🧾 नया अस्पताल बिल / दवा / जाँच जोड़ें'}
+              </h3>
+              <button type="button" onClick={() => setIsBillModalOpen(false)} className="text-ink-muted hover:text-ink cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveBill} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">बिल / जाँच / दवाई का नाम</label>
+                <input
+                  type="text"
+                  placeholder="उदा. MRI स्कैन / सुबह की दवाइयां / ICU 2 दिन चार्ज"
+                  value={billTitle}
+                  onChange={(e) => setBillTitle(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">रकम (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="2500"
+                    value={billAmount}
+                    onChange={(e) => setBillAmount(e.target.value === '' ? '' : Number(e.target.value))}
+                    required
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">दिनांक (Date)</label>
+                  <input
+                    type="date"
+                    required
+                    value={billDate}
+                    onChange={(e) => setBillDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  />
+                </div>
+              </div>
+
+              {/* Category Picker + Create New Category */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-ink-muted font-bold">श्रेणी (Category)</label>
+                  <button
+                    type="button"
+                    onClick={() => setIsCreatingCategory(!isCreatingCategory)}
+                    className="text-[11px] font-bold text-gold-dark hover:underline flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <Tag size={11} /> {isCreatingCategory ? 'बंद करें' : '+ नई श्रेणी बनाएं'}
+                  </button>
+                </div>
+
+                {isCreatingCategory && (
+                  <div className="flex gap-1.5 p-2 rounded-xl bg-gold/10 border border-gold/30">
+                    <input
+                      type="text"
+                      placeholder="नई श्रेणी का नाम लिखें (उदा. डायलिसिस)"
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCreateCustomCategory}
+                      className="px-3 py-1.5 rounded-lg bg-gold text-navy font-bold text-xs cursor-pointer"
+                    >
+                      जोड़ें
+                    </button>
+                  </div>
+                )}
+
+                <select
+                  value={billCategory}
+                  onChange={(e) => setBillCategory(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                >
+                  {allCategories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Paid By & Settlement Section */}
+              <div className="p-3 rounded-xl bg-paper-dim/25 border border-paper-dim space-y-2">
+                <span className="text-[11px] font-bold text-ink block">
+                  💳 इस बिल का भुगतान किसने किया? (Paid By & Clearance)
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-1">भुगतानकर्ता चुनें</label>
+                    <select
+                      value={billPaidBySelect}
+                      onChange={(e) => handleBillPayerChange(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim font-semibold"
+                    >
+                      <option value="CENTRAL_FUND">🏛️ परिवार केंद्रीय कोष (Central Fund)</option>
+                      {members.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          👤 {m.name} (जेब से दिया)
+                        </option>
+                      ))}
+                      <option value="INSURANCE">🛡️ बीमा कंपनी (Cashless)</option>
+                      <option value="OTHER">🤝 अन्य व्यक्ति / रिश्तेदार (नाम लिखें)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-1">वापस भुगतान स्थिति (Status)</label>
+                    <select
+                      value={billSettlementStatus}
+                      onChange={(e) => setBillSettlementStatus(e.target.value as SettlementStatus)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim font-semibold"
+                    >
+                      <option value="settled">✅ क्लियर / चुकता हो गया</option>
+                      <option value="pending">⏳ चुकता बाकी (बाद में Clear करना है)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {billPaidBySelect === 'OTHER' && (
+                  <input
+                    type="text"
+                    required
+                    placeholder="भुगतान करने वाले रिश्तेदार या मित्र का नाम लिखें"
+                    value={billOtherPayerName}
+                    onChange={(e) => setBillOtherPayerName(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim"
+                  />
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-1">माध्यम (Mode)</label>
+                    <select
+                      value={billPaymentMode}
+                      onChange={(e) => setBillPaymentMode(e.target.value as PaymentModeType)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim"
+                    >
+                      <option value="upi">UPI (PhonePe/GPay)</option>
+                      <option value="cash">नकद (Cash)</option>
+                      <option value="card">ATM / क्रेडिट कार्ड</option>
+                      <option value="insurance">Cashless बीमा</option>
+                    </select>
+                  </div>
+                  <div className="flex items-end pb-1">
+                    <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={isClaimable}
+                        onChange={(e) => setIsClaimable(e.target.checked)}
+                        className="rounded text-gold"
+                      />
+                      <span>बीमा क्लेम में मान्य</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* Bill Attachment (Camera / Gallery / PDF) */}
+              <AttachmentPicker
+                label="🧾 बिल रसीद फ़ोटो या PDF लगाएं (कैमरा / गैलरी / PDF)"
+                attachment={billReceiptAtt}
+                onChange={setBillReceiptAtt}
+                onPreview={setPreviewAttachment}
+              />
+
+              {/* Lab Report Attachment (Camera / Gallery / PDF) */}
+              <AttachmentPicker
+                label="🔬 जाँच रिपोर्ट / डॉक्टर पर्चा साथ में जोड़ें (वैकल्पिक — तारीखवार रिपोर्ट में भी दिखेगा)"
+                attachment={billReportAtt}
+                onChange={setBillReportAtt}
+                onPreview={setPreviewAttachment}
+              />
+
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">नोट्स / विवरण (वैकल्पिक)</label>
+                <input
+                  type="text"
+                  placeholder="कोई विशेष जानकारी..."
+                  value={billNotes}
+                  onChange={(e) => setBillNotes(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsBillModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl bg-paper-dim text-ink font-semibold cursor-pointer"
+                >
+                  रद्द करें
+                </button>
+                <button type="submit" className="flex-1 py-2.5 rounded-xl bg-gold text-navy font-bold cursor-pointer">
+                  {editingBillId ? 'अपडेट करें' : 'बिल सुरक्षित करें'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL 4: ADD DAILY REPORT INSIDE EPISODE (DATE-WISE)     */}
+      {/* ======================================================== */}
+      {isReportModalOpen && activeEp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-3 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-ink">🔬 दैनिक रिपोर्ट जोड़ें (Date-wise)</h3>
+                <p className="text-[10px] text-ink-muted">एपिसोड: {activeEp.title} ({activeEp.patientName})</p>
+              </div>
+              <button type="button" onClick={() => setIsReportModalOpen(false)} className="text-ink-muted hover:text-ink cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveDailyReport} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">रिपोर्ट दिनांक</label>
+                  <input
+                    type="date"
+                    required
+                    value={repDate}
+                    onChange={(e) => setRepDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  />
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">रिपोर्ट प्रकार</label>
+                  <select
+                    value={repType}
+                    onChange={(e) => setRepType(e.target.value as DailyReportType)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                  >
+                    <option value="blood_pathology">🩸 ब्लड / पैथोलॉजी</option>
+                    <option value="radiology_scan">🩻 X-Ray / CT / MRI</option>
+                    <option value="doctor_prescription">📝 डॉक्टर पर्चा / राउंड</option>
+                    <option value="discharge_summary">📋 डिस्चार्ज समरी</option>
+                    <option value="other">📄 अन्य रिपोर्ट</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">रिपोर्ट का नाम</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="उदा. Day 3 Platelets & LFT Report / Chest X-Ray"
+                  value={repTitle}
+                  onChange={(e) => setRepTitle(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">मुख्य निष्कर्ष / डॉक्टर टिप्पणी</label>
+                <input
+                  type="text"
+                  placeholder="उदा. प्लेटलेट्स बढ़कर 1.45 लाख हो गए हैं, सुधार जारी है"
+                  value={repFindings}
+                  onChange={(e) => setRepFindings(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                />
+              </div>
+
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">लैब / डॉक्टर नाम (वैकल्पिक)</label>
+                <input
+                  type="text"
+                  placeholder="उदा. हॉस्पिटल पैथोलॉजी लैब"
+                  value={repLabDoctor}
+                  onChange={(e) => setRepLabDoctor(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                />
+              </div>
+
+              <AttachmentPicker
+                label="📄 रिपोर्ट की फ़ोटो या PDF अपलोड करें (कैमरा / गैलरी / PDF)"
+                attachment={repAtt}
+                onChange={setRepAtt}
+                onPreview={setPreviewAttachment}
+              />
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsReportModalOpen(false)}
+                  className="flex-1 py-2 rounded-xl bg-paper-dim text-ink font-semibold cursor-pointer"
+                >
+                  रद्द करें
+                </button>
+                <button type="submit" className="flex-1 py-2 rounded-xl bg-gold text-navy font-bold cursor-pointer">
+                  रिपोर्ट सेव करें
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL 5: SETTLE / CLEAR PAYER PAYMENT                    */}
+      {/* ======================================================== */}
+      {settleTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-ink flex items-center gap-1.5">
+                <CheckCircle2 size={16} className="text-emerald-600" />
+                भुगतान क्लियर करें (Settle Payment)
+              </h3>
+              <button type="button" onClick={() => setSettleTarget(null)} className="text-ink-muted hover:text-ink cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs">
+              <p className="text-ink">
+                <strong>{settleTarget.payerName}</strong> को वापस दी जाने वाली राशि:
+              </p>
+              <Mono className="text-lg font-black text-emerald-700 dark:text-emerald-300 block mt-0.5">
+                ₹{settleTarget.amount.toLocaleString('en-IN')} ({settleTarget.billIds.length} बिल)
+              </Mono>
+            </div>
+
+            <form onSubmit={confirmSettlePayment} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">वापस किस खाते से दिया?</label>
+                  <select
+                    value={settleClearedBy}
+                    onChange={(e) => setSettleClearedBy(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                  >
+                    <option value="परिवार केंद्रीय कोष">परिवार केंद्रीय कोष</option>
+                    {members.map((m) => (
+                      <option key={m.id} value={m.name}>{m.name}</option>
+                    ))}
+                    <option value="बीमा रिफंड से">बीमा रिफंड पैसे से</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">क्लियर दिनांक</label>
+                  <input
+                    type="date"
+                    required
+                    value={settleDate}
+                    onChange={(e) => setSettleDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">माध्यम</label>
+                  <select
+                    value={settleMode}
+                    onChange={(e) => setSettleMode(e.target.value as any)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                  >
+                    <option value="upi">UPI / बैंक ट्रांसफर</option>
+                    <option value="cash">नकद (Cash)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">नोट / UTR</label>
+                  <input
+                    type="text"
+                    value={settleNote}
+                    onChange={(e) => setSettleNote(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2 p-2.5 rounded-xl bg-paper-dim/30 border border-paper-dim cursor-pointer text-[11px]">
+                <input
+                  type="checkbox"
+                  checked={syncSettleToFamilyTxn}
+                  onChange={(e) => setSyncSettleToFamilyTxn(e.target.checked)}
+                  className="mt-0.5 rounded text-emerald-600"
+                />
+                <span>
+                  <strong className="text-ink block">मुख्य पारिवारिक खर्च में भी जोड़ें</strong>
+                  अगर यह खर्च पहले मुख्य हिसाब में दर्ज नहीं है तो यहाँ टिक करके जोड़ें।
+                </span>
+              </label>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setSettleTarget(null)}
+                  className="flex-1 py-2 rounded-xl bg-paper-dim text-ink font-semibold cursor-pointer"
+                >
+                  रद्द करें
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  ✓ भुगतान क्लियर करें
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL 6: FILE / PDF LIGHTBOX VIEWER                      */}
+      {/* ======================================================== */}
+      <AttachmentViewerModal
+        attachment={previewAttachment}
+        onClose={() => setPreviewAttachment(null)}
+      />
     </div>
   );
 }
