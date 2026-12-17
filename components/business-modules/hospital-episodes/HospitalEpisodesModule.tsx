@@ -388,9 +388,7 @@ export function HospitalEpisodesModule() {
     updatedReports = updatedReports.filter((r) => r.linkedBillId !== billId);
     if (billReportAtt) {
       const inferredType: DailyReportType =
-        billCategory === 'radiology_scans'
-          ? 'radiology_scan'
-          : billCategory === 'doctor_consultation'
+        billCategory === 'doctor_consultation'
           ? 'doctor_prescription'
           : 'blood_pathology';
       updatedReports.unshift({
@@ -1570,49 +1568,70 @@ export function HospitalEpisodesModule() {
                 </div>
               </div>
 
-              {/* Category Picker + Create New Category */}
+              {/* Category Picker + Others / Create New Category */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="block text-ink-muted font-bold">श्रेणी (Category)</label>
                   <button
                     type="button"
                     onClick={() => setIsCreatingCategory(!isCreatingCategory)}
-                    className="text-[11px] font-bold text-gold-dark hover:underline flex items-center gap-0.5 cursor-pointer"
+                    className="px-2 py-0.5 rounded-lg bg-gold/20 text-gold-dark font-bold text-[11px] hover:bg-gold/30 flex items-center gap-1 cursor-pointer"
                   >
-                    <Tag size={11} /> {isCreatingCategory ? 'बंद करें' : '+ नई श्रेणी बनाएं'}
+                    <Tag size={11} /> {isCreatingCategory ? 'बंद करें' : '+ Create New श्रेणी'}
                   </button>
+                </div>
+
+                <div className="flex gap-1.5">
+                  <select
+                    value={billCategory}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBillCategory(val);
+                      if (val === 'others') {
+                        setIsCreatingCategory(true);
+                      }
+                    }}
+                    className="flex-1 px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                  >
+                    {allCategories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.label}
+                      </option>
+                    ))}
+                  </select>
+                  {customCategories.some((c) => c.id === billCategory) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomCategories(customCategories.filter((c) => c.id !== billCategory));
+                        setBillCategory('others');
+                      }}
+                      className="px-2.5 rounded-xl bg-coral/10 text-coral hover:bg-coral/20 text-xs font-bold cursor-pointer"
+                      title="यह कस्टम श्रेणी हटाएं"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
                 </div>
 
                 {isCreatingCategory && (
                   <div className="flex gap-1.5 p-2 rounded-xl bg-gold/10 border border-gold/30">
                     <input
                       type="text"
-                      placeholder="नई श्रेणी का नाम लिखें (उदा. डायलिसिस)"
+                      placeholder="नई श्रेणी का नाम लिखें (उदा. X-Ray, डाइट, एम्बुलेंस)"
                       value={newCategoryName}
                       onChange={(e) => setNewCategoryName(e.target.value)}
-                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim text-xs"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim text-xs font-semibold"
                     />
                     <button
                       type="button"
                       onClick={handleCreateCustomCategory}
                       className="px-3 py-1.5 rounded-lg bg-gold text-navy font-bold text-xs cursor-pointer"
                     >
-                      जोड़ें
+                      Create New
                     </button>
                   </div>
                 )}
-
-                <select
-                  value={billCategory}
-                  onChange={(e) => setBillCategory(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
-                >
-                  {allCategories.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.label}
-                    </option>
-                  ))}
-                </select>
               </div>
 
               {/* Paid By & Settlement Section */}

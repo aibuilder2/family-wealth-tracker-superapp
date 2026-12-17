@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { useFamilyStore } from '@/lib/store/familyStore';
 import { getActiveUser, getKnownUsers, logoutUser, setActiveUser } from '@/lib/storage/userScopedStorage';
-import { Database, UserCheck, LogOut, ArrowRightLeft, ShieldCheck } from 'lucide-react';
+import { Database, UserCheck, LogOut, ArrowRightLeft, ShieldCheck, RefreshCw, Sparkles } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
 export default function SettingsPage() {
@@ -100,6 +100,32 @@ export default function SettingsPage() {
               प्रत्येक Gmail / User ID का डेटा अलग-अलग सुरक्षित सैंडबॉक्स में रहता है। नए यूजर के आने पर पूरा ऐप 100% खाली और फ्रेश खुलता है।
             </p>
           </div>
+        </div>
+
+        {/* Live App Version & Auto-Update Card */}
+        <div className="p-4 bg-paper rounded-2xl border border-paper-dim shadow-sm space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles size={17} className="text-gold shrink-0" />
+              <div>
+                <h4 className="text-xs font-bold text-ink">ऐप वर्जन व ऑटो-अपडेट सिस्टम</h4>
+                <p className="text-[10px] font-mono text-ink-muted">
+                  वर्तमान वर्जन: {process.env.NEXT_PUBLIC_APP_BUILD_ID || 'local'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event('fwa-manual-update-check'))}
+              className="px-3 py-1.5 rounded-xl bg-navy text-gold hover:bg-navy-light text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <RefreshCw size={13} /> अपडेट चेक करें
+            </button>
+          </div>
+          <p className="text-[11px] text-ink-muted">
+            जैसे ही Git पर नया अपडेट पुश होता है, ऐप (चाहे मोबाइल/डेस्कटॉप पर इंस्टॉल हो या ब्राउज़र में) अपने आप नया अपडेट पॉप-अप दिखाता है।
+          </p>
         </div>
       </div>
     </div>

@@ -8,18 +8,11 @@ export interface BillCategoryDef {
 
 export const DEFAULT_BILL_CATEGORIES: BillCategoryDef[] = [
   { id: 'surgery_operation', label: '🏥 ऑपरेशन / सर्जरी (Surgery)' },
-  { id: 'room_icu', label: '🛏️ रूम / ICU / बेड चार्ज' },
-  { id: 'pharmacy_medicine', label: '💊 दवाइयां (Pharmacy / Medicine)' },
-  { id: 'lab_tests', label: '🩸 पैथोलॉजी / लैब टेस्ट (Blood Test)' },
-  { id: 'radiology_scans', label: '🩻 X-Ray / MRI / CT / सोनोग्राफी' },
-  { id: 'doctor_consultation', label: '🩺 डॉक्टर कंसल्टेशन / विज़िट फीस' },
-  { id: 'nursing_attendant', label: '👩‍⚕️ नर्सिंग / वार्ड बॉय / अटेंडेंट' },
-  { id: 'ambulance_transport', label: '🚑 एम्बुलेंस / अस्पताल किराया' },
-  { id: 'blood_oxygen', label: '🫁 ब्लड बैंक / ऑक्सीजन सिलेंडर' },
-  { id: 'implants_consumables', label: '🩹 स्टेंट / इम्प्लांट / सर्जिकल सामान' },
-  { id: 'physiotherapy_rehab', label: '🤸 फिजियोथेरेपी / रिहैब' },
-  { id: 'discharge_misc', label: '📄 डिस्चार्ज व अस्पताल शुल्क' },
-  { id: 'others', label: '📦 अन्य खर्च (Others)' },
+  { id: 'room_icu', label: '🛏️ रूम / बेड चार्ज' },
+  { id: 'pharmacy_medicine', label: '💊 दवाइयां (Medicine)' },
+  { id: 'lab_tests', label: '🩸 जांच / टेस्ट' },
+  { id: 'doctor_consultation', label: '🩺 डॉक्टर फीस' },
+  { id: 'others', label: '📦 अन्य (Others)' },
 ];
 
 export type PaidByType = 'member' | 'central_fund' | 'insurance_cashless' | 'other_person';
