@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation';
 import { 
   Home, Wallet, PiggyBank, FileText, Menu, X, 
   Check, Plus, Sparkles, ExternalLink, ShieldCheck,
-  BarChart2, Bot
+  BarChart2, Bot, Settings
 } from 'lucide-react';
 import { cn } from '@/lib/utils/cn';
 import { ALL_APP_MODULES, STORAGE_KEY_PINNED_MODULES } from '@/lib/constants/modulesRegistry';
@@ -213,15 +213,22 @@ export function BottomNav() {
               })}
             </div>
 
-            {/* Bottom info */}
-            <div className="pt-2 border-t border-paper-dim flex items-center justify-between text-xs text-ink-muted">
-              <span>सक्रिय मॉड्यूल: <strong className="text-ink">{pinnedModules.length}</strong></span>
+            {/* Bottom info & Settings */}
+            <div className="pt-2 border-t border-paper-dim flex items-center justify-between gap-2 text-xs text-ink-muted">
+              <Link
+                href="/settings"
+                onClick={() => setIsMoreOpen(false)}
+                className="px-3 py-1.5 rounded-xl bg-navy text-gold font-bold flex items-center gap-1.5 hover:bg-navy-light shadow-xs"
+              >
+                <Settings size={13} />
+                <span>Settings व डेटा बैकअप</span>
+              </Link>
               <Link
                 href="/business"
                 onClick={() => setIsMoreOpen(false)}
                 className="text-gold-dark font-bold hover:underline flex items-center gap-1"
               >
-                पूरा बिज़नेस हब खोलें →
+                बिज़नेस हब →
               </Link>
             </div>
           </div>

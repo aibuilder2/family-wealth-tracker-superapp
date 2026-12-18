@@ -342,6 +342,30 @@ public class MainActivity extends AppCompatActivity {
                 }
                 uploadMessage = filePathCallback;
 
+                boolean wantsBackupJson = false;
+                if (fileChooserParams != null && fileChooserParams.getAcceptTypes() != null) {
+                    for (String t : fileChooserParams.getAcceptTypes()) {
+                        if (t != null && (t.contains("json") || t.contains("text/plain"))) {
+                            wantsBackupJson = true;
+                            break;
+                        }
+                    }
+                }
+
+                Intent contentSelectionIntent = new Intent(Intent.ACTION_GET_CONTENT);
+                contentSelectionIntent.addCategory(Intent.CATEGORY_OPENABLE);
+                contentSelectionIntent.setType("*/*");
+
+                if (wantsBackupJson) {
+                    Intent chooserIntent = new Intent(Intent.ACTION_CHOOSER);
+                    chooserIntent.putExtra(Intent.EXTRA_INTENT, contentSelectionIntent);
+                    chooserIntent.putExtra(Intent.EXTRA_TITLE, "बैकअप फ़ाइल (.json) चुनें");
+                    fileChooserLauncher.launch(chooserIntent);
+                    return true;
+                }
+
+                contentSelectionIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "application/pdf"});
+
                 Intent takePictureIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
                 File photoFile = null;
                 try {
@@ -354,11 +378,6 @@ public class MainActivity extends AppCompatActivity {
                 } catch (IOException ex) {
                     cameraImageUri = null;
                 }
-
-                Intent contentSelectionIntent = new Intent(Intent.ACTION_GET_CONTENT);
-                contentSelectionIntent.addCategory(Intent.CATEGORY_OPENABLE);
-                contentSelectionIntent.setType("*/*");
-                contentSelectionIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "application/pdf", "application/json", "text/plain"});
 
                 Intent[] intentArray = (photoFile != null) ? new Intent[]{takePictureIntent} : new Intent[0];
 

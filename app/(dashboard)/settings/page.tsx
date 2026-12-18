@@ -106,8 +106,10 @@ export default function SettingsPage() {
     try {
       const text = await file.text();
       const res = await restoreFullBackupFromJson(text);
-      setBackupStatus(`🎉 सफलता! ${res.keysRestored} डेटा रिकॉर्ड व ${res.mediaRestored} फ़ोटो/PDF वापस आ गए! ऐप रीलोड हो रहा है...`);
-      setTimeout(() => window.location.reload(), 1500);
+      setBackupStatus(`🎉 सफलता! ${res.keysRestored} डेटा रिकॉर्ड व ${res.mediaRestored} फ़ोटो/PDF वापस आ गए! होम पेज खुल रहा है...`);
+      setTimeout(() => {
+        window.location.href = '/home';
+      }, 1400);
     } catch (err: any) {
       setBackupStatus(`⚠️ रिस्टोर नहीं हो सका: ${err?.message || 'अमान्य बैकअप फ़ाइल'}`);
     } finally {
@@ -120,8 +122,10 @@ export default function SettingsPage() {
     setIsBusy(true);
     try {
       const res = await restoreFullBackupFromJson(pasteJson);
-      setBackupStatus(`🎉 सफलता! ${res.keysRestored} डेटा रिकॉर्ड रिस्टोर हो गए! ऐप रीलोड हो रहा है...`);
-      setTimeout(() => window.location.reload(), 1500);
+      setBackupStatus(`🎉 सफलता! ${res.keysRestored} डेटा रिकॉर्ड रिस्टोर हो गए! होम पेज खुल रहा है...`);
+      setTimeout(() => {
+        window.location.href = '/home';
+      }, 1400);
     } catch (err: any) {
       setBackupStatus(`⚠️ रिस्टोर नहीं हो सका: सही कॉपी किया गया बैकअप कोड पेस्ट करें।`);
     } finally {

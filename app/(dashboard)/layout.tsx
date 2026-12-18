@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Bell, Shield, Briefcase, Sparkles, Building2, BarChart2 } from 'lucide-react';
+import { Bell, Shield, Briefcase, Sparkles, Building2, BarChart2, Settings } from 'lucide-react';
 import { BottomNav } from '@/components/ui/BottomNav';
 import { AddTransactionModal } from '@/components/money/AddTransactionModal';
 import { useFamilyStore } from '@/lib/store/familyStore';
@@ -33,46 +33,53 @@ export default function DashboardLayout({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <Link
               href="/market"
-              className="w-8 h-8 rounded-full flex items-center justify-center bg-navy-light text-gold-soft hover:bg-navy-light/80 transition-colors"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center bg-navy-light text-gold-soft hover:bg-navy-light/80 transition-colors"
               title="मनीकंट्रोल मार्केट टर्मिनल (Live BSE/NSE)"
             >
               <BarChart2 size={14} />
             </Link>
             <Link
               href="/rentals"
-              className="w-8 h-8 rounded-full flex items-center justify-center bg-navy-light text-gold-soft hover:bg-navy-light/80 transition-colors"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center bg-navy-light text-gold-soft hover:bg-navy-light/80 transition-colors"
               title="किराया व हॉस्टल ERP (Rentals Portal)"
             >
               <Building2 size={14} />
             </Link>
             <Link
               href="/business"
-              className="w-8 h-8 rounded-full flex items-center justify-center bg-navy-light text-gold-soft hover:bg-navy-light/80 transition-colors"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center bg-navy-light text-gold-soft hover:bg-navy-light/80 transition-colors"
               title="Business Hub (व्यापार व प्रोजेक्ट्स)"
             >
               <Briefcase size={14} />
             </Link>
             <Link
               href="/advisor"
-              className="w-8 h-8 rounded-full flex items-center justify-center bg-navy-light text-gold-soft hover:bg-navy-light/80 transition-colors"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center bg-navy-light text-gold-soft hover:bg-navy-light/80 transition-colors"
               title="AI Financial Advisor"
             >
               <Sparkles size={14} />
             </Link>
             <Link
               href="/reminders"
-              className="relative w-8 h-8 rounded-full flex items-center justify-center bg-navy-light text-gold-soft hover:bg-navy-light/80 transition-colors"
+              className="relative w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center bg-navy-light text-gold-soft hover:bg-navy-light/80 transition-colors"
               title="Reminders"
             >
-              <Bell size={15} />
+              <Bell size={14} />
               {upcomingCount > 0 && (
                 <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 bg-coral text-[9px] font-bold text-white rounded-full flex items-center justify-center">
                   {upcomingCount}
                 </span>
               )}
+            </Link>
+            <Link
+              href="/settings"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center bg-navy-light text-gold-soft hover:bg-navy-light/80 transition-colors"
+              title="Settings व पूरा डेटा बैकअप / रिस्टोर"
+            >
+              <Settings size={14} />
             </Link>
           </div>
         </header>
