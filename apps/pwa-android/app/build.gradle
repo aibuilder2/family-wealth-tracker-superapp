@@ -7,11 +7,11 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId "in.familywealth.app"
+        applicationId "in.familywealth.superapp"
         minSdk 24
         targetSdk 34
-        versionCode (System.getenv('ANDROID_VERSION_CODE') ? Integer.parseInt(System.getenv('ANDROID_VERSION_CODE')) : 101)
-        versionName (System.getenv('ANDROID_VERSION_NAME') ?: "1.1.0")
+        versionCode (System.getenv('ANDROID_VERSION_CODE') ? Integer.parseInt(System.getenv('ANDROID_VERSION_CODE')) : 102)
+        versionName (System.getenv('ANDROID_VERSION_NAME') ?: "1.2.0")
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }

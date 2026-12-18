@@ -1,16 +1,25 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { useFamilyStore } from '@/lib/store/familyStore';
 import { getActiveUser, getKnownUsers, logoutUser, setActiveUser } from '@/lib/storage/userScopedStorage';
-import { Database, UserCheck, LogOut, ArrowRightLeft, ShieldCheck, RefreshCw, Sparkles } from 'lucide-react';
+import { createFullBackupPayload, restoreFullBackupFromJson } from '@/lib/utils/fullBackupRestore';
+import {
+  Database, UserCheck, LogOut, ArrowRightLeft, ShieldCheck, RefreshCw, Sparkles,
+  Download, Upload, Copy, Share2, CheckCircle2, ClipboardPaste
+} from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
 export default function SettingsPage() {
   const { family, members } = useFamilyStore();
   const [currentUser, setCurrentUser] = useState('guest');
   const [knownUsers, setKnownUsers] = useState<string[]>([]);
+  const [backupStatus, setBackupStatus] = useState<string | null>(null);
+  const [isPasteOpen, setIsPasteOpen] = useState(false);
+  const [pasteJson, setPasteJson] = useState('');
+  const [isBusy, setIsBusy] = useState(false);
+  const restoreFileRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
 
   useEffect(() => {
@@ -28,6 +37,98 @@ export default function SettingsPage() {
     window.location.href = '/home';
   };
 
+  const handleDownloadBackup = async () => {
+    setIsBusy(true);
+    try {
+      const payload = await createFullBackupPayload(true);
+      const jsonStr = JSON.stringify(payload);
+      const fileName = `family-wealth-backup-${new Date().toISOString().split('T')[0]}.json`;
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setBackupStatus(`✅ पूरा बैकअप (${Object.keys(payload.localStorageData).length} रिकॉर्ड + फ़ोटो/PDF) डाउनलोड हो गया!`);
+    } catch (e: any) {
+      setBackupStatus(`⚠️ बैकअप बनाने में त्रुटि: ${e?.message || 'Error'}`);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleCopyBackup = async () => {
+    setIsBusy(true);
+    try {
+      // Clipboard size-safe backup (all text ledgers + lightweight media previews)
+      const payload = await createFullBackupPayload(false);
+      await navigator.clipboard.writeText(JSON.stringify(payload));
+      setBackupStatus(`✅ ${Object.keys(payload.localStorageData).length} खातों का डेटा कॉपी हो गया! अब नए APK की Settings में जाकर पेस्ट करें।`);
+    } catch (e) {
+      setBackupStatus('⚠️ क्लिपबोर्ड कॉपी नहीं हो सका — कृपया "फ़ाइल डाउनलोड" या "शेयर" इस्तेमाल करें।');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleShareBackup = async () => {
+    setIsBusy(true);
+    try {
+      const payload = await createFullBackupPayload(true);
+      const jsonStr = JSON.stringify(payload);
+      const fileName = `family-wealth-backup-${new Date().toISOString().split('T')[0]}.json`;
+      const file = new File([jsonStr], fileName, { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: 'Family Wealth SuperApp Backup',
+          text: 'Family Wealth पूरा डेटा बैकअप',
+          files: [file],
+        });
+        setBackupStatus('✅ बैकअप फ़ाइल सफलतापूर्वक शेयर की गई!');
+      } else {
+        await handleDownloadBackup();
+      }
+    } catch (e) {
+      await handleDownloadBackup();
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleRestoreFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsBusy(true);
+    try {
+      const text = await file.text();
+      const res = await restoreFullBackupFromJson(text);
+      setBackupStatus(`🎉 सफलता! ${res.keysRestored} डेटा रिकॉर्ड व ${res.mediaRestored} फ़ोटो/PDF वापस आ गए! ऐप रीलोड हो रहा है...`);
+      setTimeout(() => window.location.reload(), 1500);
+    } catch (err: any) {
+      setBackupStatus(`⚠️ रिस्टोर नहीं हो सका: ${err?.message || 'अमान्य बैकअप फ़ाइल'}`);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleRestoreFromPaste = async () => {
+    if (!pasteJson.trim()) return;
+    setIsBusy(true);
+    try {
+      const res = await restoreFullBackupFromJson(pasteJson);
+      setBackupStatus(`🎉 सफलता! ${res.keysRestored} डेटा रिकॉर्ड रिस्टोर हो गए! ऐप रीलोड हो रहा है...`);
+      setTimeout(() => window.location.reload(), 1500);
+    } catch (err: any) {
+      setBackupStatus(`⚠️ रिस्टोर नहीं हो सका: सही कॉपी किया गया बैकअप कोड पेस्ट करें।`);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <ScreenHeader
@@ -35,7 +136,7 @@ export default function SettingsPage() {
         subtitle="Parivar profile aur account configuration"
       />
 
-      <div className="px-4 space-y-3">
+      <div className="px-4 space-y-3 pb-6">
         {/* Active Account / User Isolation Card */}
         <div className="p-4 bg-paper rounded-2xl border border-paper-dim shadow-sm space-y-3">
           <div className="flex items-center justify-between">
@@ -62,17 +163,113 @@ export default function SettingsPage() {
               onClick={() => {
                 window.location.href = '/login';
               }}
-              className="flex-1 py-2 px-3 bg-paper-dim hover:bg-gold/20 text-ink text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-colors"
+              className="flex-1 py-2 px-3 bg-paper-dim hover:bg-gold/20 text-ink text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               <ArrowRightLeft size={13} /> दूसरा खाता बदलें
             </button>
             <button
               onClick={handleLogout}
-              className="py-2 px-3 bg-coral/10 hover:bg-coral/20 text-coral text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-colors"
+              className="py-2 px-3 bg-coral/10 hover:bg-coral/20 text-coral text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               <LogOut size={13} /> लॉगआउट
             </button>
           </div>
+        </div>
+
+        {/* 1-Click Full Backup & Restore (For Switching PWA -> APK or Phone Change) */}
+        <div className="p-4 bg-paper rounded-2xl border-2 border-gold/40 shadow-sm space-y-3">
+          <div className="flex items-start gap-2.5">
+            <Database size={18} className="text-gold shrink-0 mt-0.5" />
+            <div>
+              <h4 className="text-xs sm:text-sm font-bold text-ink">
+                📦 पूरा डेटा बैकअप व रिस्टोर (PWA ➔ APK डेटा ट्रांसफर)
+              </h4>
+              <p className="text-[11px] text-ink-muted mt-0.5 leading-relaxed">
+                पुराने ऐप से सारा डेटा (लेन-देन, दूध, स्टाफ, अस्पताल बिल/रिपोर्ट्स, लोन व वॉल्ट) नए <strong>.apk</strong> में सुरक्षित लाने के लिए: पुराने ऐप में <strong>बैकअप डाउनलोड/शेयर</strong> करें और नए APK में <strong>रिस्टोर</strong> करें।
+              </p>
+            </div>
+          </div>
+
+          <input
+            ref={restoreFileRef}
+            type="file"
+            accept=".json,application/json,text/plain"
+            onChange={handleRestoreFileSelected}
+            className="hidden"
+          />
+
+          <div className="grid grid-cols-2 gap-2 text-xs font-bold">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handleDownloadBackup}
+              className="py-2 px-2.5 rounded-xl bg-navy text-gold hover:bg-navy-light flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <Download size={14} /> बैकअप फ़ाइल लें
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => restoreFileRef.current?.click()}
+              className="py-2 px-2.5 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <Upload size={14} /> फ़ाइल से रिस्टोर करें
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handleShareBackup}
+              className="py-1.5 px-2 rounded-lg bg-paper-dim/60 hover:bg-paper-dim text-ink flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <Share2 size={12} /> शेयर करें
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handleCopyBackup}
+              className="py-1.5 px-2 rounded-lg bg-paper-dim/60 hover:bg-paper-dim text-ink flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <Copy size={12} /> डेटा कॉपी
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setIsPasteOpen(!isPasteOpen)}
+              className="py-1.5 px-2 rounded-lg bg-gold/15 hover:bg-gold/25 text-gold-dark flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <ClipboardPaste size={12} /> पेस्ट रिस्टोर
+            </button>
+          </div>
+
+          {isPasteOpen && (
+            <div className="space-y-2 pt-2 border-t border-paper-dim">
+              <textarea
+                rows={3}
+                value={pasteJson}
+                onChange={(e) => setPasteJson(e.target.value)}
+                placeholder="पुराने ऐप से कॉपी किया गया बैकअप कोड यहाँ पेस्ट करें..."
+                className="w-full p-2 rounded-xl bg-paper-dim/30 border border-paper-dim text-[11px] font-mono"
+              />
+              <button
+                type="button"
+                disabled={isBusy || !pasteJson.trim()}
+                onClick={handleRestoreFromPaste}
+                className="w-full py-2 rounded-xl bg-emerald-600 text-white font-bold text-xs cursor-pointer"
+              >
+                ✓ पेस्ट किया डेटा रिस्टोर करें
+              </button>
+            </div>
+          )}
+
+          {backupStatus && (
+            <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-semibold text-ink flex items-start gap-1.5">
+              <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
+              <span>{backupStatus}</span>
+            </div>
+          )}
         </div>
 
         {/* Family Vault Details */}

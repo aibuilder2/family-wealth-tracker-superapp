@@ -27,10 +27,10 @@ jobs:
       - name: 🔢 Auto-Increment Version
         run: |
           VER_CODE=$((100 + GITHUB_RUN_NUMBER))
-          VER_NAME="1.1.${GITHUB_RUN_NUMBER}"
+          VER_NAME="1.2.${GITHUB_RUN_NUMBER}"
           echo "ANDROID_VERSION_CODE=$VER_CODE" >> $GITHUB_ENV
           echo "ANDROID_VERSION_NAME=$VER_NAME" >> $GITHUB_ENV
-          echo "Building Family Wealth v$VER_NAME (versionCode: $VER_CODE)"
+          echo "Building Family Wealth SuperApp v$VER_NAME (versionCode: $VER_CODE)"
 
       - name: ☕ Set up Java 17
         uses: actions/setup-java@v4
@@ -55,19 +55,15 @@ jobs:
           echo -e "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee" > "$ANDROID_HOME/licenses/android-sdk-license"
           echo -e "\n84831b9409646a918e30573bab4c9c91346d8abd" > "$ANDROID_HOME/licenses/android-sdk-preview-license"
 
-      - name: 🔐 Setup Release Keystore
+      - name: 🔐 Setup Persistent Signing Keystore
         env:
           KEYSTORE_B64: ${{ secrets.FAMILYWEALTH_KEYSTORE_BASE64 || secrets.SIGNING_KEY }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "Restoring release keystore from secret..."
+            echo "Restoring persistent release keystore from GitHub secret..."
             echo "$KEYSTORE_B64" | base64 -d > apps/pwa-android/app/familywealth-release.keystore
-          elif [ ! -f apps/pwa-android/app/familywealth-release.keystore ]; then
-            echo "Generating release keystore..."
-            keytool -genkeypair -v -keystore apps/pwa-android/app/familywealth-release.keystore \
-              -alias familywealth -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass familywealth2026 -keypass familywealth2026 \
-              -dname "CN=Family Wealth, OU=Engineering, O=FamilyWealth, L=Raipur, ST=Chhattisgarh, C=IN"
+          else
+            echo "Using persistent repository debug.keystore so all future APK updates share the same certificate."
           fi
 
       - name: 🏗️ Build Signed Release APK & AAB
@@ -115,9 +111,9 @@ jobs:
           tag_name: latest-apk
           name: "Family Wealth Android App (Latest APK)"
           body: |
-            ### 📱 Family Wealth App — Android APK (v${{ env.ANDROID_VERSION_NAME }})
-            - **Package:** `in.familywealth.app`
-            - **Features:** Offline-first Family Finance, Milk & Dairy Hisab, Staff Attendance, Hospital Bills/Reports (Camera + Gallery + PDF), Vault & Stock Radar + Live In-App Auto-Updates.
+            ### 📱 Family Wealth SuperApp — Android APK (v${{ env.ANDROID_VERSION_NAME }})
+            - **Package:** `in.familywealth.superapp`
+            - **Features:** Offline-first Family Finance, Milk & Dairy Hisab, Staff Attendance, Hospital Bills/Reports (Camera + Gallery + PDF), 1-Click Full Backup & Restore, Vault & Stock Radar + Live In-App Auto-Updates.
             - **Download:** Install `FamilyWealthApp.apk` directly on Android phones. Future web/app updates automatically appear inside the app!
           files: |
             FamilyWealthApp.apk

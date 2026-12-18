@@ -358,7 +358,7 @@ public class MainActivity extends AppCompatActivity {
                 Intent contentSelectionIntent = new Intent(Intent.ACTION_GET_CONTENT);
                 contentSelectionIntent.addCategory(Intent.CATEGORY_OPENABLE);
                 contentSelectionIntent.setType("*/*");
-                contentSelectionIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "application/pdf"});
+                contentSelectionIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "application/pdf", "application/json", "text/plain"});
 
                 Intent[] intentArray = (photoFile != null) ? new Intent[]{takePictureIntent} : new Intent[0];
 

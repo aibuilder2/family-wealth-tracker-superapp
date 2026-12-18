@@ -2,8 +2,8 @@ import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'Family Wealth App — Parivar Finance & Vault',
-    short_name: 'Family Wealth',
+    name: 'Family Wealth SuperApp — Parivar Finance & Vault',
+    short_name: 'Family Wealth SuperApp',
     description: 'Parivar Finance, Milk & Staff Hisab, Hospital Bills & Reports, Stock Radar & Vault',
     start_url: '/home',
     display: 'standalone',
