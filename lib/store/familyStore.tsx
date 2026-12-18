@@ -999,19 +999,28 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Real-time Supabase Fetch and Sync for Live Data
-  useEffect(() => {
-    const supabase = createClient();
-    if (!supabase) return;
+  // Helper to send mutations through server-side Supabase proxy (works even when ISP blocks *.supabase.co)
+  const syncFamilyDataRemote = (action: string, payload?: any, id?: string) => {
+    if (typeof window === 'undefined') return;
+    fetch('/api/family-data', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, payload, id }),
+    }).catch(() => {});
+  };
 
+  // Real-time Supabase Fetch via Server Proxy (bypasses India ISP DNS block on *.supabase.co)
+  useEffect(() => {
     const loadSupabaseData = async () => {
       try {
-        // 1. Fetch real Family Members from Supabase
-        const { data: supaMembers, error: mErr } = await supabase
-          .from('family_members')
-          .select('*');
+        const res = await fetch('/api/family-data', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data?.success) return;
 
-        if (!mErr && supaMembers && supaMembers.length > 0) {
+        // 1. Fetch real Family Members from Supabase
+        const supaMembers = data.family_members || [];
+        if (supaMembers.length > 0) {
           const mapped: Member[] = supaMembers.map((m: any) => ({
             id: m.id,
             family_id: m.family_id || 'fam-d9c05204-02ae-4aed-9637-a13391f4c02a',
@@ -1031,7 +1040,6 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
             },
           }));
 
-          // Ensure Ankush kesharwani (Mukhiya) is present at the head
           const hasAnkush = mapped.some((m) => m.name.toLowerCase().includes('ankush'));
           const completeMemberList: Member[] = hasAnkush
             ? mapped
@@ -1061,7 +1069,6 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
             localStorage.setItem('fwa_members', JSON.stringify(completeMemberList));
           } catch (e) {}
 
-          // Automatically set Family Profile to Ankush Kesharwani Family
           setFamily((prev) => {
             const updated = {
               ...prev,
@@ -1077,12 +1084,8 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
         }
 
         // 2. Fetch real Transactions from Supabase
-        const { data: supaTx, error: tErr } = await supabase
-          .from('transactions')
-          .select('*')
-          .order('txn_date', { ascending: false });
-
-        if (!tErr && supaTx && supaTx.length > 0) {
+        const supaTx = data.transactions || [];
+        if (supaTx.length > 0) {
           const mappedTx: Transaction[] = supaTx.map((t: any) => ({
             id: t.id,
             family_id: t.family_id || 'fam-1',
@@ -1104,6 +1107,7 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
             for (const tx of mappedTx) {
               if (!ids.has(tx.id)) merged.push(tx);
             }
+            merged.sort((a, b) => (b.txn_date || '').localeCompare(a.txn_date || ''));
             try {
               localStorage.setItem('fwa_transactions', JSON.stringify(merged));
             } catch (e) {}
@@ -1112,8 +1116,8 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
         }
 
         // 3. Fetch Assets from Supabase
-        const { data: supaAssets, error: aErr } = await supabase.from('assets').select('*');
-        if (!aErr && supaAssets && supaAssets.length > 0) {
+        const supaAssets = data.assets || [];
+        if (supaAssets.length > 0) {
           setAssets((prev) => {
             const ids = new Set(prev.map((a) => a.id));
             const merged = [...prev];
@@ -1122,10 +1126,10 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
                 merged.push({
                   id: a.id,
                   family_id: a.family_id || 'fam-1',
-                  member_id: a.member_id,
+                  member_id: a.owner_member_id || a.member_id,
                   category: a.category || 'fixed',
                   type: a.type || 'property',
-                  label: a.label || a.name || 'Property',
+                  label: a.name || a.label || 'Property',
                   value: Number(a.value || 0),
                   notes: a.notes,
                 });
@@ -1139,8 +1143,8 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
         }
 
         // 4. Fetch Goals from Supabase
-        const { data: supaGoals, error: gErr } = await supabase.from('goals').select('*');
-        if (!gErr && supaGoals && supaGoals.length > 0) {
+        const supaGoals = data.goals || [];
+        if (supaGoals.length > 0) {
           setGoals((prev) => {
             const ids = new Set(prev.map((g) => g.id));
             const merged = [...prev];
@@ -1165,8 +1169,8 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
         }
 
         // 5. Fetch Rental Properties from Supabase
-        const { data: supaProps, error: pErr } = await supabase.from('rental_properties').select('*');
-        if (!pErr && supaProps && supaProps.length > 0) {
+        const supaProps = data.rental_properties || [];
+        if (supaProps.length > 0) {
           setRentalProperties((prev) => {
             const ids = new Set(prev.map((p) => p.id));
             const merged = [...prev];
@@ -1199,8 +1203,8 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
         }
 
         // 6. Fetch Rental Tenants from Supabase
-        const { data: supaTenants, error: tnErr } = await supabase.from('rental_tenants').select('*');
-        if (!tnErr && supaTenants && supaTenants.length > 0) {
+        const supaTenants = data.rental_tenants || [];
+        if (supaTenants.length > 0) {
           setRentalTenants((prev) => {
             const ids = new Set(prev.map((t) => t.id));
             const merged = [...prev];
@@ -1230,36 +1234,8 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
             return merged;
           });
         }
-
-        // 7. Auto-push local tenants to Supabase if not yet in Supabase
-        if (typeof window !== 'undefined') {
-          const localHostel = localStorage.getItem('fwa_rental_tenants') || localStorage.getItem('fwa_hostel_tenants_v1');
-          if (localHostel) {
-            try {
-              const parsed = JSON.parse(localHostel);
-              if (Array.isArray(parsed) && parsed.length > 0) {
-                const existingSupaIds = new Set((supaTenants || []).map((t: any) => t.id));
-                for (const t of parsed) {
-                  if (!['ten-1', 'ten-2', 'ten-3'].includes(t.id) && !existingSupaIds.has(t.id)) {
-                    supabase.from('rental_tenants').upsert({
-                      id: t.id,
-                      property_id: t.property_id || 'prop-kesharwani-1',
-                      room_id: t.room_id || t.roomNumber || 'Room 101',
-                      name: t.name || t.tenantName || 'किरायेदार',
-                      phone: t.phone || t.tenantPhone || null,
-                      monthly_rent: Number(t.monthly_rent || t.monthlyRent || 0),
-                      security_deposit: Number(t.security_deposit || t.securityDeposit || 0),
-                      joining_date: t.joining_date || t.joiningDate || new Date().toISOString().split('T')[0],
-                      rent_status: (t.rent_status === 'due' || t.paymentStatus === 'DUE') ? 'due' : 'paid',
-                    }, { onConflict: 'id' }).then(() => {}, () => {});
-                  }
-                }
-              }
-            } catch (e) {}
-          }
-        }
       } catch (err) {
-        console.warn('Supabase initial fetch info:', err);
+        console.warn('Supabase proxy fetch info:', err);
       }
     };
 
@@ -1283,22 +1259,19 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
     };
     saveTransactions([newTx, ...transactions]);
 
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('transactions').insert({
-        id: newTx.id,
-        family_id: newTx.family_id,
-        member_id: newTx.member_id,
-        type: newTx.type,
-        amount: newTx.amount,
-        category: newTx.category,
-        mode: newTx.mode,
-        scope: newTx.scope,
-        note: newTx.note,
-        udhar_person: newTx.udhar_person,
-        txn_date: newTx.txn_date,
-      }).then();
-    }
+    syncFamilyDataRemote('insert_transaction', {
+      id: newTx.id,
+      family_id: newTx.family_id,
+      member_id: newTx.member_id,
+      type: newTx.type,
+      amount: newTx.amount,
+      category: newTx.category,
+      mode: newTx.mode,
+      scope: newTx.scope,
+      note: newTx.note,
+      udhar_person: newTx.udhar_person,
+      txn_date: newTx.txn_date,
+    });
   };
 
   const addBulkTransactions = (txList: Omit<Transaction, 'id' | 'family_id' | 'created_at'>[]): number => {
@@ -1313,40 +1286,31 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
 
     saveTransactions([...newTxs, ...transactions]);
 
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('transactions').insert(newTxs.map(tx => ({
-        id: tx.id,
-        family_id: tx.family_id,
-        member_id: tx.member_id,
-        type: tx.type,
-        amount: tx.amount,
-        category: tx.category,
-        mode: tx.mode,
-        scope: tx.scope,
-        note: tx.note,
-        udhar_person: tx.udhar_person,
-        txn_date: tx.txn_date,
-      }))).then();
-    }
+    syncFamilyDataRemote('bulk_insert_transactions', newTxs.map(tx => ({
+      id: tx.id,
+      family_id: tx.family_id,
+      member_id: tx.member_id,
+      type: tx.type,
+      amount: tx.amount,
+      category: tx.category,
+      mode: tx.mode,
+      scope: tx.scope,
+      note: tx.note,
+      udhar_person: tx.udhar_person,
+      txn_date: tx.txn_date,
+    })));
     return newTxs.length;
   };
 
   const deleteTransaction = (id: string) => {
     saveTransactions(transactions.filter(t => t.id !== id));
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('transactions').delete().eq('id', id).then();
-    }
+    syncFamilyDataRemote('delete_transaction', undefined, id);
   };
 
   const updateTransaction = (id: string, updates: Partial<Transaction>) => {
     const updated = transactions.map(t => t.id === id ? { ...t, ...updates } : t);
     saveTransactions(updated);
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('transactions').update(updates).eq('id', id).then();
-    }
+    syncFamilyDataRemote('update_transaction', updates, id);
   };
 
   const cleanDuplicateTransactions = (): { countRemoved: number; totalRemaining: number } => {
@@ -1367,12 +1331,9 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
 
     if (removed.length > 0) {
       saveTransactions(unique);
-      const supabase = createClient();
-      if (supabase) {
-        removed.forEach(r => {
-          supabase.from('transactions').delete().eq('id', r.id).then();
-        });
-      }
+      removed.forEach(r => {
+        syncFamilyDataRemote('delete_transaction', undefined, r.id);
+      });
     }
 
     return { countRemoved: removed.length, totalRemaining: unique.length };
@@ -1384,38 +1345,29 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
     setGoals(updated);
     try { localStorage.setItem('fwa_goals', JSON.stringify(updated)); } catch (e) {}
 
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('goals').insert({
-        id: newG.id,
-        family_id: newG.family_id,
-        title: newG.title,
-        target_amount: newG.target_amount,
-        saved_amount: newG.saved_amount,
-        target_date: newG.target_date || null,
-        category: newG.category || 'general',
-      }).then();
-    }
+    syncFamilyDataRemote('insert_goal', {
+      id: newG.id,
+      family_id: newG.family_id,
+      title: newG.title,
+      target_amount: newG.target_amount,
+      saved_amount: newG.saved_amount,
+      target_date: newG.target_date || null,
+      category: newG.category || 'general',
+    });
   };
 
   const updateGoal = (id: string, updates: Partial<Goal>) => {
     const updated = goals.map(g => g.id === id ? { ...g, ...updates } : g);
     setGoals(updated);
     try { localStorage.setItem('fwa_goals', JSON.stringify(updated)); } catch (e) {}
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('goals').update(updates).eq('id', id).then();
-    }
+    syncFamilyDataRemote('update_goal', updates, id);
   };
 
   const deleteGoal = (id: string) => {
     const updated = goals.filter(g => g.id !== id);
     setGoals(updated);
     try { localStorage.setItem('fwa_goals', JSON.stringify(updated)); } catch (e) {}
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('goals').delete().eq('id', id).then();
-    }
+    syncFamilyDataRemote('delete_goal', undefined, id);
   };
 
   const addReminder = (r: Omit<Reminder, 'id' | 'family_id'>) => {
@@ -1424,17 +1376,14 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
     setReminders(updated);
     try { localStorage.setItem('fwa_reminders', JSON.stringify(updated)); } catch (e) {}
 
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('reminders').insert({
-        id: newR.id,
-        family_id: newR.family_id,
-        title: newR.title,
-        category: newR.category,
-        due_date: newR.due_date,
-        amount: newR.amount || null,
-      }).then();
-    }
+    syncFamilyDataRemote('insert_reminder', {
+      id: newR.id,
+      family_id: newR.family_id,
+      title: newR.title,
+      category: newR.category,
+      due_date: newR.due_date,
+      amount: newR.amount || null,
+    });
   };
 
   const addAsset = (a: Omit<Asset, 'id' | 'family_id'>) => {
@@ -1443,18 +1392,7 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
     setAssets(updated);
     try { localStorage.setItem('fwa_assets', JSON.stringify(updated)); } catch (e) {}
 
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('assets').insert({
-        id: newA.id,
-        family_id: newA.family_id,
-        category: newA.category,
-        type: newA.type,
-        label: newA.label,
-        value: newA.value,
-        notes: newA.notes || null,
-      }).then();
-    }
+    syncFamilyDataRemote('insert_asset', newA);
   };
 
   const calculateNextEmiDueDate = (dueDay: number): string => {
@@ -1627,29 +1565,22 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
     setMembers(updated);
     try { localStorage.setItem('fwa_members', JSON.stringify(updated)); } catch (e) {}
 
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('family_members').insert({
-        id: newM.id,
-        family_id: newM.family_id,
-        name: m.name,
-        role: m.role,
-        color: m.color,
-        initials: m.initials,
-        phone: m.phone || null,
-      }).then();
-    }
+    syncFamilyDataRemote('insert_member', {
+      id: newM.id,
+      family_id: newM.family_id,
+      name: m.name,
+      role: m.role,
+      color: m.color,
+      initials: m.initials,
+      phone: m.phone || null,
+    });
   };
 
   const updateMember = (id: string, updates: Partial<Member>) => {
     const updated = members.map(m => m.id === id ? { ...m, ...updates } : m);
     setMembers(updated);
     try { localStorage.setItem('fwa_members', JSON.stringify(updated)); } catch (e) {}
-
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('members').update(updates).eq('id', id).then();
-    }
+    syncFamilyDataRemote('update_member', updates, id);
   };
 
   const addDocument = (d: Omit<DocumentItem, 'id' | 'family_id'>) => {
@@ -1680,10 +1611,7 @@ export function FamilyProvider({ children }: { children: React.ReactNode }) {
     const updated = assets.map(a => a.id === id ? { ...a, ...updates } : a);
     setAssets(updated);
     try { localStorage.setItem('fwa_assets', JSON.stringify(updated)); } catch (e) {}
-    const supabase = createClient();
-    if (supabase) {
-      supabase.from('assets').update(updates).eq('id', id).then();
-    }
+    syncFamilyDataRemote('update_asset', updates, id);
   };
 
   const saveRentalProperties = (updater: RentalProperty[] | ((prev: RentalProperty[]) => RentalProperty[])) => {

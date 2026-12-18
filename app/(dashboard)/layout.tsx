@@ -5,6 +5,7 @@ import { Bell, Shield, Briefcase, Sparkles, Building2, BarChart2, Settings } fro
 import { BottomNav } from '@/components/ui/BottomNav';
 import { AddTransactionModal } from '@/components/money/AddTransactionModal';
 import { useFamilyStore } from '@/lib/store/familyStore';
+import { CloudSyncController } from '@/components/system/CloudSyncController';
 import Link from 'next/link';
 
 export default function DashboardLayout({
@@ -83,6 +84,9 @@ export default function DashboardLayout({
             </Link>
           </div>
         </header>
+
+        {/* Auto Cloud Sync Banner / Controller */}
+        <CloudSyncController />
 
         {/* Dynamic Scrollable Content */}
         <main className="flex-1 overflow-y-auto bg-[#EFEAE0] no-scrollbar pb-6">

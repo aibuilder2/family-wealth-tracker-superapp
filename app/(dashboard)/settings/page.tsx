@@ -7,7 +7,7 @@ import { getActiveUser, getKnownUsers, logoutUser, setActiveUser } from '@/lib/s
 import { createFullBackupPayload, restoreFullBackupFromJson } from '@/lib/utils/fullBackupRestore';
 import {
   Database, UserCheck, LogOut, ArrowRightLeft, ShieldCheck, RefreshCw, Sparkles,
-  Download, Upload, Copy, Share2, CheckCircle2, ClipboardPaste
+  Download, Upload, Copy, Share2, CheckCircle2, ClipboardPaste, Cloud, CloudUpload, CloudDownload
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
@@ -19,13 +19,103 @@ export default function SettingsPage() {
   const [isPasteOpen, setIsPasteOpen] = useState(false);
   const [pasteJson, setPasteJson] = useState('');
   const [isBusy, setIsBusy] = useState(false);
+  const [cloudInfo, setCloudInfo] = useState<{
+    found: boolean;
+    updatedAt: string | null;
+    transactionsCount: number;
+    membersCount: number;
+    snapshotKeysCount: number;
+  } | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<string | null>(null);
   const restoreFileRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
 
+  const fetchCloudStatus = async (userEmail?: string) => {
+    try {
+      const targetUser = userEmail || getActiveUser();
+      const res = await fetch(`/api/cloud-sync?user=${encodeURIComponent(targetUser)}`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        setCloudInfo({
+          found: !!data.found,
+          updatedAt: data.updatedAt || null,
+          transactionsCount: data.cloudStats?.transactionsCount || 0,
+          membersCount: data.cloudStats?.membersCount || 0,
+          snapshotKeysCount: data.cloudStats?.snapshotKeysCount || 0,
+        });
+      }
+    } catch {}
+  };
+
   useEffect(() => {
-    setCurrentUser(getActiveUser());
+    const u = getActiveUser();
+    setCurrentUser(u);
     setKnownUsers(getKnownUsers());
+    fetchCloudStatus(u);
   }, []);
+
+  const handlePushToCloud = async () => {
+    setIsBusy(true);
+    setCloudStatus(null);
+    try {
+      const user = getActiveUser();
+      const payload = await createFullBackupPayload(false);
+      const localCount = Object.keys(payload.localStorageData || {}).length;
+      if (
+        cloudInfo?.found &&
+        cloudInfo.snapshotKeysCount > localCount + 1 &&
+        !window.confirm(
+          `सावधान! Supabase क्लाउड पर पहले से ज्यादा डेटा (${cloudInfo.snapshotKeysCount} खातों) मौजूद है, जबकि इस डिवाइस में केवल ${localCount} खातें हैं। क्या आप वाकई क्लाउड डेटा को बदलना चाहते हैं? (पुराना डेटा लाने के लिए "Supabase से डेटा लाएँ" दबाएँ।)`
+        )
+      ) {
+        setIsBusy(false);
+        return;
+      }
+
+      const res = await fetch('/api/cloud-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user, snapshot: payload, force: true }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setCloudStatus(`✅ सफलता! ${data.keysSynced || localCount} खातों का पूरा डेटा Supabase क्लाउड पर सेव हो गया!`);
+        await fetchCloudStatus(user);
+      } else {
+        setCloudStatus(`⚠️ क्लाउड अपलोड त्रुटि: ${data.error || 'Failed'}`);
+      }
+    } catch (e: any) {
+      setCloudStatus(`⚠️ नेटवर्क त्रुटि: ${e?.message || 'Error'}`);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handlePullFromCloud = async () => {
+    setIsBusy(true);
+    setCloudStatus(null);
+    try {
+      const user = getActiveUser();
+      const res = await fetch(`/api/cloud-sync?user=${encodeURIComponent(user)}`, { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok || !data.found || !data.snapshot) {
+        setCloudStatus('⚠️ Supabase क्लाउड पर अभी तक पूरा स्नैपशॉट नहीं मिला। पहले पुराने PWA में जाकर "Supabase पर भेजें" दबाएँ।');
+        setIsBusy(false);
+        return;
+      }
+      const restored = await restoreFullBackupFromJson(JSON.stringify(data.snapshot));
+      try {
+        localStorage.setItem('fwa_cloud_restored_at', data.updatedAt || new Date().toISOString());
+      } catch {}
+      setCloudStatus(`✅ ${restored.keysRestored} रिकॉर्ड्स Supabase क्लाउड से वापस आ गए! पेज रिफ्रेश हो रहा है...`);
+      setTimeout(() => {
+        window.location.href = '/home';
+      }, 1000);
+    } catch (e: any) {
+      setCloudStatus(`⚠️ रिस्टोर त्रुटि: ${e?.message || 'Error'}`);
+      setIsBusy(false);
+    }
+  };
 
   const handleLogout = () => {
     logoutUser();
@@ -178,6 +268,66 @@ export default function SettingsPage() {
               <LogOut size={13} /> लॉगआउट
             </button>
           </div>
+        </div>
+
+        {/* Supabase Cloud Sync Card */}
+        <div className="p-4 bg-paper rounded-2xl border-2 border-navy/20 shadow-sm space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              <Cloud size={18} className="text-navy shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-xs sm:text-sm font-bold text-ink">
+                  ☁️ Supabase क्लाउड सिंक (PWA ↔ APK Live Match)
+                </h4>
+                <p className="text-[11px] text-ink-muted mt-0.5 leading-relaxed">
+                  डेटाबेस: <strong>Supabase PostgreSQL</strong> (Vercel सिक्योर प्रॉक्सी द्वारा)। पुराने PWA और नए .apk दोनों का डेटा अपने-आप यहाँ से मैच होता है।
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 text-center bg-paper-dim/35 rounded-xl p-2 text-[10px]">
+            <div>
+              <p className="text-ink-muted font-medium">क्लाउड लेन-देन</p>
+              <p className="font-bold text-ink text-xs">{cloudInfo ? cloudInfo.transactionsCount : '...'}</p>
+            </div>
+            <div>
+              <p className="text-ink-muted font-medium">परिवार सदस्य</p>
+              <p className="font-bold text-ink text-xs">{cloudInfo ? cloudInfo.membersCount : '...'}</p>
+            </div>
+            <div>
+              <p className="text-ink-muted font-medium">क्लाउड बैकअप</p>
+              <p className="font-bold text-emerald-700 text-xs">
+                {cloudInfo?.found ? `${cloudInfo.snapshotKeysCount} खाते` : 'तैयार नहीं'}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-xs font-bold">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handlePushToCloud}
+              className="py-2 px-2.5 rounded-xl bg-navy text-gold hover:bg-navy-light flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <CloudUpload size={14} /> क्लाउड पर भेजें
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handlePullFromCloud}
+              className="py-2 px-2.5 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <CloudDownload size={14} /> क्लाउड से लाएँ
+            </button>
+          </div>
+
+          {cloudStatus && (
+            <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-semibold text-ink flex items-start gap-1.5">
+              <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
+              <span>{cloudStatus}</span>
+            </div>
+          )}
         </div>
 
         {/* 1-Click Full Backup & Restore (For Switching PWA -> APK or Phone Change) */}
