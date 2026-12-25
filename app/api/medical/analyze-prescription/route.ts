@@ -37,9 +37,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'कृपया पहले पर्चे या रिपोर्ट की फ़ोटो चुनें।' }, { status: 400 });
     }
 
+    const openaiApiKey = process.env.OPENAI_API_KEY;
+    const openaiModel = process.env.OPENAI_MODEL || 'gpt-4o-mini';
     const geminiApiKey = process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY;
-    if (!geminiApiKey) {
-      return NextResponse.json({ success: false, error: 'Gemini API key उपलब्ध नहीं है।' }, { status: 500 });
+
+    if (!geminiApiKey && !openaiApiKey) {
+      return NextResponse.json({ success: false, error: 'AI API key उपलब्ध नहीं है — कृपया मैनुअल भरें।' }, { status: 500 });
     }
 
     const inlinePart = await resolveImageAsInlinePart(imageDataUrl);
@@ -95,46 +98,99 @@ Return strictly valid JSON:
 
     const modelsToTry = ['gemini-2.5-flash', 'gemini-flash-latest'];
     let lastError = 'AI सेवा व्यस्त है';
+    let isQuotaDepleted = false;
 
-    for (const modelName of modelsToTry) {
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${geminiApiKey}`;
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: prompt },
-                  { inlineData: { mimeType: inlinePart.mimeType, data: inlinePart.data } },
-                ],
+    if (geminiApiKey) {
+      for (const modelName of modelsToTry) {
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${geminiApiKey}`;
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    { text: prompt },
+                    { inlineData: { mimeType: inlinePart.mimeType, data: inlinePart.data } },
+                  ],
+                },
+              ],
+              generationConfig: {
+                responseMimeType: 'application/json',
+                temperature: 0.2,
               },
-            ],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.2,
-            },
-          }),
-        });
+            }),
+          });
 
-        if (!res.ok) {
-          lastError = await res.text();
-          continue;
+          if (!res.ok) {
+            const errTxt = await res.text();
+            lastError = errTxt;
+            if (res.status === 402 || errTxt.includes('prepayment credits') || errTxt.includes('RESOURCE_EXHAUSTED')) {
+              isQuotaDepleted = true;
+              break;
+            }
+            continue;
+          }
+
+          const gemJson = await res.json();
+          const rawText = gemJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const cleaned = rawText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
+          const parsed = JSON.parse(cleaned);
+          return NextResponse.json({ success: true, model: modelName, data: parsed });
+        } catch (e: any) {
+          lastError = e?.message || 'Parse error';
         }
-
-        const gemJson = await res.json();
-        const rawText = gemJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const cleaned = rawText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-        const parsed = JSON.parse(cleaned);
-        return NextResponse.json({ success: true, model: modelName, data: parsed });
-      } catch (e: any) {
-        lastError = e?.message || 'Parse error';
       }
     }
 
+    if (openaiApiKey) {
+      try {
+        const oaRes = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${openaiApiKey}`,
+          },
+          body: JSON.stringify({
+            model: openaiModel,
+            response_format: { type: 'json_object' },
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: prompt },
+                  {
+                    type: 'image_url',
+                    image_url: { url: `data:${inlinePart.mimeType};base64,${inlinePart.data}` },
+                  },
+                ],
+              },
+            ],
+          }),
+        });
+        if (oaRes.ok) {
+          const oaJson = await oaRes.json();
+          const raw = oaJson.choices?.[0]?.message?.content || '{}';
+          return NextResponse.json({ success: true, model: openaiModel, data: JSON.parse(raw) });
+        }
+      } catch {}
+    }
+
+    if (isQuotaDepleted) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'QUOTA_DEPLETED',
+          error:
+            'Google AI Studio (Gemini) का प्रीपेमेंट क्रेडिट समाप्त हो गया है। नया फ्री API Key/क्रेडिट डालें या अभी मैनुअल फ़ॉर्म भरें (मैनुअल एंट्री 100% चालू है)।',
+        },
+        { status: 402 }
+      );
+    }
+
     return NextResponse.json(
-      { success: false, error: `AI पर्चे को पढ़ नहीं पाया (${lastError.slice(0, 120)}) — कृपया मैनुअल रूप से भरें।` },
+      { success: false, error: 'AI पर्चे को पढ़ नहीं पाया — कृपया मैनुअल रूप से भरें।' },
       { status: 502 }
     );
   } catch (err: any) {
