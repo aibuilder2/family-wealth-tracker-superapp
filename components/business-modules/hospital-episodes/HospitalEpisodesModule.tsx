@@ -121,6 +121,19 @@ export function HospitalEpisodesModule() {
 
   useEffect(() => {
     hasHydratedRef.current = true;
+    const onMedSyncFromAlarm = () => {
+      try {
+        const raw = localStorage.getItem('fwa_member_medicines_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) setMedicines(parsed);
+        }
+      } catch {}
+    };
+    window.addEventListener('fwa-medicine-updated', onMedSyncFromAlarm);
+    return () => {
+      window.removeEventListener('fwa-medicine-updated', onMedSyncFromAlarm);
+    };
   }, []);
 
   const allCategories = useMemo(
@@ -998,6 +1011,7 @@ export function HospitalEpisodesModule() {
         <MemberHealthPanels
           mode="medicines"
           members={members}
+          episodes={episodes}
           selectedMemberName={selectedMemberFilter}
           medicines={medicines}
           routineTests={routineTests}
@@ -1005,13 +1019,18 @@ export function HospitalEpisodesModule() {
             setMedicines((prev) =>
               prev.some((m) => m.id === med.id) ? prev.map((m) => (m.id === med.id ? med : m)) : [med, ...prev]
             );
+            setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
           }}
           onToggleMedicineStatus={(id) => {
             setMedicines((prev) =>
               prev.map((m) => (m.id === id ? { ...m, status: m.status === 'active' ? 'stopped' : 'active' } : m))
             );
+            setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
           }}
-          onDeleteMedicine={(id) => setMedicines((prev) => prev.filter((m) => m.id !== id))}
+          onDeleteMedicine={(id) => {
+            setMedicines((prev) => prev.filter((m) => m.id !== id));
+            setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
+          }}
           onSaveRoutineTest={() => {}}
           onSettleRoutineTest={handleSettleRoutineTest}
           onDeleteRoutineTest={() => {}}
@@ -1023,6 +1042,7 @@ export function HospitalEpisodesModule() {
         <MemberHealthPanels
           mode="routine_tests"
           members={members}
+          episodes={episodes}
           selectedMemberName={selectedMemberFilter}
           medicines={medicines}
           routineTests={routineTests}
@@ -1188,6 +1208,17 @@ export function HospitalEpisodesModule() {
                         title="पैकेज / फाइनल बिल, बीमा क्लेम व स्थिति बदलें"
                       >
                         <Edit3 size={11} /> पैकेज/बीमा
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedMemberFilter(activeEp.patientName);
+                          setHubTab('medicines');
+                        }}
+                        className="px-2 py-0.5 rounded-lg bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-700 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                        title="इस भर्ती के बाद की डिस्चार्ज दवाइयाँ व अलार्म सेट करें"
+                      >
+                        <Pill size={11} /> डिस्चार्ज दवाइयाँ
                       </button>
                       <button
                         type="button"

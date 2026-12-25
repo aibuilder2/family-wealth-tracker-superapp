@@ -1,0 +1,709 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  PhoneCall, BellRing, CheckCircle2, Clock, Volume2, X, Pill, Utensils,
+} from 'lucide-react';
+import {
+  DEFAULT_TIMETABLE_SETTINGS,
+  MedicineAlertMode,
+  MedicineSlotKey,
+  MedicineTimetableSettings,
+  RegularMedicine,
+  getMealRelationHindi,
+} from '@/components/business-modules/hospital-episodes/hospitalTypes';
+
+const MEDS_KEY = 'fwa_member_medicines_v1';
+const SETTINGS_KEY = 'fwa_medicine_alarm_settings_v1';
+const SNOOZE_KEY = 'fwa_medicine_snoozes_v1';
+
+interface SnoozeEntry {
+  key: string; // `${memberName}::${slotKey}`
+  memberName: string;
+  slotKey: MedicineSlotKey;
+  triggerAt: number;
+  medIds: string[];
+  mode: MedicineAlertMode;
+}
+
+interface ActiveRingPayload {
+  key: string;
+  memberName: string;
+  slotKey: MedicineSlotKey;
+  slotLabel: string;
+  timeStr: string;
+  mode: MedicineAlertMode;
+  medicines: RegularMedicine[];
+  isSnoozeRetry?: boolean;
+}
+
+function getTodayDateStr() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getNowHHMM() {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function readSettings(): MedicineTimetableSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) return { ...DEFAULT_TIMETABLE_SETTINGS, ...JSON.parse(raw) };
+  } catch {}
+  return DEFAULT_TIMETABLE_SETTINGS;
+}
+
+function readMedicines(): RegularMedicine[] {
+  try {
+    const raw = localStorage.getItem(MEDS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch {}
+  return [];
+}
+
+function readSnoozes(): SnoozeEntry[] {
+  try {
+    const raw = localStorage.getItem(SNOOZE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch {}
+  return [];
+}
+
+function getSlotTime(med: RegularMedicine, slot: MedicineSlotKey, settings: MedicineTimetableSettings): string {
+  if (slot === 'morning') return med.customTimes?.morning || settings.morningTime || '10:00';
+  if (slot === 'afternoon') return med.customTimes?.afternoon || settings.afternoonTime || '14:00';
+  if (slot === 'night') return med.customTimes?.night || settings.nightTime || '21:00';
+  return med.customTimes?.custom || '16:00';
+}
+
+function getSlotHindiLabel(slot: MedicineSlotKey): string {
+  if (slot === 'morning') return '🌅 सुबह की दवाई';
+  if (slot === 'afternoon') return '☀️ दोपहर की दवाई';
+  if (slot === 'night') return '🌙 रात की दवाई';
+  return '⏰ विशेष समय की दवाई';
+}
+
+function buildHindiVoiceScript(payload: ActiveRingPayload): string {
+  const beforeMeal = payload.medicines.filter((m) => m.mealRelation === 'before_meal');
+  const afterMeal = payload.medicines.filter((m) => m.mealRelation === 'after_meal');
+  const anytime = payload.medicines.filter(
+    (m) => m.mealRelation !== 'before_meal' && m.mealRelation !== 'after_meal'
+  );
+
+  const parts: string[] = [
+    `नमस्ते ${payload.memberName} जी, यह आपकी ${payload.slotLabel} का समय हो गया है।`,
+  ];
+
+  const describeMed = (m: RegularMedicine) => {
+    const qty = m.doseQty ? ` (${m.doseQty})` : '';
+    const reason = m.purpose ? `, कारण: ${m.purpose}` : '';
+    const rem =
+      typeof m.remainingPills === 'number'
+        ? `, आपकी ${m.remainingPills} गोली खाना अभी बचा है`
+        : '';
+    return `${m.medicineName}${qty}${reason}${rem}`;
+  };
+
+  if (beforeMeal.length > 0) {
+    parts.push(
+      `खाना खाने से पहले ये गोली लेनी है: ${beforeMeal.map(describeMed).join('; ')}।`
+    );
+  }
+  if (afterMeal.length > 0) {
+    parts.push(
+      `अगर आपने खाना खा लिया है तो ये गोली खा लीजिएगा: ${afterMeal.map(describeMed).join('; ')}।`
+    );
+  }
+  if (anytime.length > 0) {
+    parts.push(`अन्य नियमित दवाई: ${anytime.map(describeMed).join('; ')}।`);
+  }
+
+  parts.push('दवाई लेने के बाद गोली खा ली बटन दबाएँ, या अभी खाने वाले हैं दबाएँ ताकि 30 मिनट बाद फिर याद दिलाया जा सके।');
+  return parts.join(' ');
+}
+
+function syncNativeAndroidAlarms(
+  medicines: RegularMedicine[],
+  settings: MedicineTimetableSettings,
+  snoozes: SnoozeEntry[]
+) {
+  if (typeof window === 'undefined') return;
+  const bridge = (window as any).FamilyWealthAndroidBridge;
+  if (!bridge || typeof bridge.scheduleMedicineAlarm !== 'function') return;
+  if (!settings.ringEnabled) return;
+
+  const activeMeds = medicines.filter((m) => m.status === 'active' && m.alarmEnabled !== false);
+  const slotDefaults: { slot: MedicineSlotKey; time: string }[] = [
+    { slot: 'morning', time: settings.morningTime || '10:00' },
+    { slot: 'afternoon', time: settings.afternoonTime || '14:00' },
+    { slot: 'night', time: settings.nightTime || '21:00' },
+  ];
+
+  // Schedule next occurrence for morning/afternoon/night
+  slotDefaults.forEach(({ slot, time }, idx) => {
+    const alarmId = 7100 + idx;
+    const dueMeds = activeMeds.filter((m) => {
+      const slots = m.scheduleSlots && m.scheduleSlots.length > 0 ? m.scheduleSlots : ['morning', 'night'];
+      return slots.includes(slot);
+    });
+    if (dueMeds.length === 0) {
+      try { bridge.cancelMedicineAlarm(alarmId); } catch {}
+      return;
+    }
+
+    const [hh, mm] = time.split(':').map(Number);
+    if (isNaN(hh) || isNaN(mm)) return;
+
+    const target = new Date();
+    target.setHours(hh, mm, 0, 0);
+    if (target.getTime() <= Date.now() + 15000) {
+      target.setDate(target.getDate() + 1);
+    }
+
+    const names = dueMeds.map((m) => m.medicineName).join(', ');
+    const isCall = (dueMeds[0]?.alertMode || settings.defaultMode) !== 'alarm';
+    const speech = `नमस्ते, ${getSlotHindiLabel(slot)} का समय हो गया है। गोलियाँ: ${names}।`;
+
+    try {
+      bridge.scheduleMedicineAlarm(
+        alarmId,
+        target.getTime(),
+        `${isCall ? '📞 दवाई AI कॉल' : '🔔 दवाई अलार्म'} (${time})`,
+        speech,
+        isCall
+      );
+    } catch {}
+  });
+
+  // Schedule active 30-min snoozes cleanly
+  snoozes.forEach((snz, idx) => {
+    if (snz.triggerAt > Date.now() + 5000) {
+      try {
+        bridge.scheduleMedicineAlarm(
+          7500 + (idx % 20),
+          snz.triggerAt,
+          `⏳ 30 मिनट बाद दवाई रिमाइंडर (${snz.memberName})`,
+          `नमस्ते ${snz.memberName} जी, आपने 30 मिनट पहले खाने वाले हैं चुना था। अब अपनी दवाई ले लीजिएगा।`,
+          snz.mode !== 'alarm'
+        );
+      } catch {}
+    }
+  });
+}
+
+export function MedicineAlarmController() {
+  const [activeRing, setActiveRing] = useState<ActiveRingPayload | null>(null);
+  const [callAnswered, setCallAnswered] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const ringIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+
+  const stopRingSound = () => {
+    if (ringIntervalRef.current) {
+      clearInterval(ringIntervalRef.current);
+      ringIntervalRef.current = null;
+    }
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {}
+    try {
+      (window as any).FamilyWealthAndroidBridge?.stopMedicineSound?.();
+    } catch {}
+  };
+
+  const playHighVolumeToneBurst = (highVol = true) => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
+      const playTone = (freq: number, startOffset: number, dur: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+        gain.gain.setValueAtTime(highVol ? 0.55 : 0.25, ctx.currentTime + startOffset);
+        gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + startOffset + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + startOffset);
+        osc.stop(ctx.currentTime + startOffset + dur);
+      };
+
+      // Dual-tone high-audibility ring pattern
+      playTone(880, 0, 0.22);
+      playTone(1046, 0.24, 0.25);
+      playTone(880, 0.55, 0.22);
+      playTone(1046, 0.79, 0.28);
+
+      if (navigator.vibrate) {
+        navigator.vibrate([400, 150, 400, 150, 400]);
+      }
+    } catch {}
+  };
+
+  const speakAlertHindi = (text: string) => {
+    try {
+      const bridge = (window as any).FamilyWealthAndroidBridge;
+      if (bridge && typeof bridge.speakHindi === 'function') {
+        bridge.speakHindi(text);
+        return;
+      }
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'hi-IN';
+        utter.rate = 0.95;
+        utter.volume = 1;
+        window.speechSynthesis.speak(utter);
+      }
+    } catch {}
+  };
+
+  const startRinging = (payload: ActiveRingPayload) => {
+    stopRingSound();
+    setActiveRing(payload);
+    setCallAnswered(payload.mode === 'alarm');
+    const settings = readSettings();
+
+    playHighVolumeToneBurst(settings.highVolume !== false);
+    ringIntervalRef.current = setInterval(() => {
+      playHighVolumeToneBurst(settings.highVolume !== false);
+    }, 2400);
+
+    // In alarm or both mode, also announce immediately after first chime
+    if (payload.mode === 'alarm' || payload.mode === 'both') {
+      setTimeout(() => {
+        speakAlertHindi(buildHindiVoiceScript(payload));
+      }, 1300);
+    }
+  };
+
+  useEffect(() => {
+    const checkDueAlarms = () => {
+      const settings = readSettings();
+      if (!settings.ringEnabled) return;
+      const meds = readMedicines().filter((m) => m.status === 'active' && m.alarmEnabled !== false);
+      if (meds.length === 0) return;
+
+      const todayStr = getTodayDateStr();
+      const nowHHMM = getNowHHMM();
+      const nowMs = Date.now();
+      const snoozes = readSnoozes();
+
+      // 1. Check due 30-min snoozes first
+      const dueSnooze = snoozes.find((s) => nowMs >= s.triggerAt);
+      if (dueSnooze) {
+        const remainingSnoozes = snoozes.filter((s) => s.key !== dueSnooze.key);
+        localStorage.setItem(SNOOZE_KEY, JSON.stringify(remainingSnoozes));
+
+        const matchingMeds = meds.filter((m) => {
+          const takenSlots = m.takenHistory?.[todayStr] || [];
+          return dueSnooze.medIds.includes(m.id) && !takenSlots.includes(dueSnooze.slotKey);
+        });
+
+        if (matchingMeds.length > 0) {
+          startRinging({
+            key: `${todayStr}::${dueSnooze.key}::snooze-${nowMs}`,
+            memberName: dueSnooze.memberName,
+            slotKey: dueSnooze.slotKey,
+            slotLabel: getSlotHindiLabel(dueSnooze.slotKey),
+            timeStr: nowHHMM,
+            mode: dueSnooze.mode,
+            medicines: matchingMeds,
+            isSnoozeRetry: true,
+          });
+          return;
+        }
+      }
+
+      // 2. Check scheduled HH:MM slots grouped by member + slot
+      const groups = new Map<string, ActiveRingPayload>();
+      const slotsToCheck: MedicineSlotKey[] = ['morning', 'afternoon', 'night', 'custom'];
+
+      meds.forEach((m) => {
+        const mSlots =
+          m.scheduleSlots && m.scheduleSlots.length > 0
+            ? m.scheduleSlots
+            : (['morning', 'night'] as MedicineSlotKey[]);
+        const takenSlots = m.takenHistory?.[todayStr] || [];
+
+        mSlots.forEach((slotKey) => {
+          if (takenSlots.includes(slotKey)) return;
+          const targetTime = getSlotTime(m, slotKey, settings);
+          if (targetTime !== nowHHMM) return;
+
+          const baseKey = `${todayStr}::${m.memberName}::${slotKey}::${targetTime}`;
+          const firedFlag = sessionStorage.getItem(`fwa_med_fired_${baseKey}`);
+          if (firedFlag) return;
+
+          // If snoozed into future, skip this regular slot tick
+          const activeSnooze = snoozes.find(
+            (s) => s.key === `${m.memberName}::${slotKey}` && s.triggerAt > nowMs
+          );
+          if (activeSnooze) return;
+
+          const existing = groups.get(baseKey);
+          const mode = m.alertMode || settings.defaultMode || 'both';
+          if (existing) {
+            existing.medicines.push(m);
+          } else {
+            groups.set(baseKey, {
+              key: baseKey,
+              memberName: m.memberName,
+              slotKey,
+              slotLabel: getSlotHindiLabel(slotKey),
+              timeStr: targetTime,
+              mode,
+              medicines: [m],
+            });
+          }
+        });
+      });
+
+      const firstDue = Array.from(groups.values())[0];
+      if (firstDue) {
+        sessionStorage.setItem(`fwa_med_fired_${firstDue.key}`, '1');
+        startRinging(firstDue);
+      }
+    };
+
+    const handleSyncAndTest = () => {
+      syncNativeAndroidAlarms(readMedicines(), readSettings(), readSnoozes());
+    };
+
+    const handleTestTrigger = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail || {};
+      const settings = readSettings();
+      const allActive = readMedicines().filter((m) => m.status === 'active');
+      const sampleMeds: RegularMedicine[] =
+        allActive.length > 0
+          ? allActive.slice(0, 4)
+          : [
+              {
+                id: 'demo-test-1',
+                memberName: detail.memberName || 'परिवार सदस्य',
+                medicineName: 'उदाहरण गोली (खाने के बाद)',
+                doseQty: '1 गोली',
+                mealRelation: 'after_meal',
+                scheduleSlots: ['afternoon'],
+                dosageTiming: '1 गोली दोपहर खाने के बाद',
+                purpose: 'कमज़ोरी व रिकवरी',
+                totalPills: 10,
+                remainingPills: 6,
+                startDate: getTodayDateStr(),
+                status: 'active',
+              },
+              {
+                id: 'demo-test-2',
+                memberName: detail.memberName || 'परिवार सदस्य',
+                medicineName: 'गैस कैप्सूल (खाने से पहले)',
+                doseQty: '1 कैप्सूल',
+                mealRelation: 'before_meal',
+                scheduleSlots: ['afternoon'],
+                dosageTiming: '1 कैप्सूल खाने से पहले',
+                purpose: 'एसिडिटी बचाव',
+                totalPills: 10,
+                remainingPills: 7,
+                startDate: getTodayDateStr(),
+                status: 'active',
+              },
+            ];
+
+      startRinging({
+        key: `test::${Date.now()}`,
+        memberName: sampleMeds[0].memberName,
+        slotKey: detail.slotKey || 'afternoon',
+        slotLabel: getSlotHindiLabel(detail.slotKey || 'afternoon'),
+        timeStr: settings.afternoonTime || '14:00',
+        mode: detail.mode || settings.defaultMode || 'both',
+        medicines: sampleMeds,
+      });
+    };
+
+    handleSyncAndTest();
+    const timer = setInterval(checkDueAlarms, 10000);
+    window.addEventListener('fwa-medicine-updated', handleSyncAndTest);
+    window.addEventListener('fwa-test-medicine-alarm', handleTestTrigger);
+
+    return () => {
+      clearInterval(timer);
+      stopRingSound();
+      window.removeEventListener('fwa-medicine-updated', handleSyncAndTest);
+      window.removeEventListener('fwa-test-medicine-alarm', handleTestTrigger);
+    };
+  }, []);
+
+  const handleAnswerCall = () => {
+    setCallAnswered(true);
+    if (ringIntervalRef.current) {
+      clearInterval(ringIntervalRef.current);
+      ringIntervalRef.current = null;
+    }
+    if (activeRing) {
+      speakAlertHindi(buildHindiVoiceScript(activeRing));
+    }
+  };
+
+  const handleMarkTaken = () => {
+    if (!activeRing) return;
+    stopRingSound();
+
+    const todayStr = getTodayDateStr();
+    const dueIds = new Set(activeRing.medicines.map((m) => m.id));
+    const meds = readMedicines();
+    const updated = meds.map((m) => {
+      if (!dueIds.has(m.id)) return m;
+      const prevHist = m.takenHistory || {};
+      const dayList = prevHist[todayStr] || [];
+      if (dayList.includes(activeRing.slotKey)) return m;
+      const nextRem =
+        typeof m.remainingPills === 'number' ? Math.max(0, m.remainingPills - 1) : m.remainingPills;
+      return {
+        ...m,
+        remainingPills: nextRem,
+        takenHistory: {
+          ...prevHist,
+          [todayStr]: [...dayList, activeRing.slotKey],
+        },
+      };
+    });
+
+    if (updated.length > 0 && !activeRing.key.startsWith('test::')) {
+      localStorage.setItem(MEDS_KEY, JSON.stringify(updated));
+    }
+
+    // Clear any pending snooze for this member + slot so NO more call fires
+    const snoozes = readSnoozes().filter(
+      (s) => s.key !== `${activeRing.memberName}::${activeRing.slotKey}`
+    );
+    localStorage.setItem(SNOOZE_KEY, JSON.stringify(snoozes));
+
+    window.dispatchEvent(new Event('fwa-medicine-updated'));
+    window.dispatchEvent(new Event('fwa-local-data-changed'));
+
+    setActiveRing(null);
+    setToastMsg('✅ बहुत बढ़िया! दवाई "खा ली" दर्ज हो गई — अब इस समय पर दोबारा कॉल नहीं आएगा।');
+    setTimeout(() => setToastMsg(null), 5000);
+  };
+
+  const handleSnooze30Min = () => {
+    if (!activeRing) return;
+    stopRingSound();
+
+    const triggerAt = Date.now() + 30 * 60 * 1000;
+    const snoozeKey = `${activeRing.memberName}::${activeRing.slotKey}`;
+    const snoozes = readSnoozes().filter((s) => s.key !== snoozeKey);
+    snoozes.push({
+      key: snoozeKey,
+      memberName: activeRing.memberName,
+      slotKey: activeRing.slotKey,
+      triggerAt,
+      medIds: activeRing.medicines.map((m) => m.id),
+      mode: activeRing.mode,
+    });
+    localStorage.setItem(SNOOZE_KEY, JSON.stringify(snoozes));
+
+    window.dispatchEvent(new Event('fwa-medicine-updated'));
+
+    const nextDt = new Date(triggerAt);
+    const hhmm = nextDt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    setActiveRing(null);
+    setToastMsg(`⏳ ठीक है! ठीक 30 मिनट बाद (${hhmm} पर) दोबारा कॉल / अलार्म आएगा।`);
+    setTimeout(() => setToastMsg(null), 5500);
+  };
+
+  const beforeMealMeds = activeRing
+    ? activeRing.medicines.filter((m) => m.mealRelation === 'before_meal')
+    : [];
+  const afterMealMeds = activeRing
+    ? activeRing.medicines.filter((m) => m.mealRelation === 'after_meal')
+    : [];
+  const anytimeMeds = activeRing
+    ? activeRing.medicines.filter(
+        (m) => m.mealRelation !== 'before_meal' && m.mealRelation !== 'after_meal'
+      )
+    : [];
+
+  return (
+    <>
+      {toastMsg && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] max-w-sm w-[92%] px-4 py-3 rounded-2xl bg-navy text-paper border border-gold/50 shadow-2xl text-xs font-bold flex items-center justify-between gap-2 animate-in fade-in">
+          <span>{toastMsg}</span>
+          <button type="button" onClick={() => setToastMsg(null)} className="text-gold shrink-0 cursor-pointer">
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {activeRing && (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center p-3 bg-navy-dark/90 backdrop-blur-md animate-in fade-in">
+          <div className="w-full max-w-md bg-paper rounded-3xl border-2 border-gold shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+            {/* Calling / Alarm Top Header */}
+            <div className="bg-navy text-paper p-5 text-center space-y-2 relative">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gold/20 text-gold text-[11px] font-bold">
+                {activeRing.mode === 'alarm' ? (
+                  <BellRing size={13} className="animate-bounce" />
+                ) : (
+                  <PhoneCall size={13} className="animate-pulse" />
+                )}
+                <span>
+                  {activeRing.isSnoozeRetry
+                    ? '⏳ 30 मिनट रिमाइंडर कॉल'
+                    : activeRing.mode === 'alarm'
+                    ? '🔔 दवाई हाई-साउंड अलार्म'
+                    : '📞 AI दवाई असिस्टेंट कॉल'}
+                </span>
+              </div>
+              <h2 className="text-lg font-bold font-serif">{activeRing.memberName}</h2>
+              <p className="text-xs text-gold-soft">
+                {activeRing.slotLabel} • समय: {activeRing.timeStr}
+              </p>
+
+              <div className="flex justify-center gap-2 pt-1">
+                {!callAnswered && activeRing.mode !== 'alarm' ? (
+                  <button
+                    type="button"
+                    onClick={handleAnswerCall}
+                    className="px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg animate-pulse cursor-pointer"
+                  >
+                    <PhoneCall size={14} /> 📞 कॉल उठाएं व सुनें
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => speakAlertHindi(buildHindiVoiceScript(activeRing))}
+                    className="px-3.5 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-paper text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Volume2 size={13} /> बोलकर फिर से सुनाएँ
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Detailed Medicine Instructions Body */}
+            <div className="p-4 overflow-y-auto space-y-3 text-xs flex-1">
+              {beforeMealMeds.length > 0 && (
+                <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-2">
+                  <div className="flex items-center gap-1.5 font-bold text-amber-800">
+                    <Utensils size={14} />
+                    <span>🍽️ खाना खाने से पहले ये गोली खानी है:</span>
+                  </div>
+                  {beforeMealMeds.map((m) => (
+                    <div key={m.id} className="p-2 rounded-xl bg-paper border border-amber-500/20 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-ink text-sm">💊 {m.medicineName}</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800">
+                          {m.doseQty || '1 गोली'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-ink-muted">
+                        <strong>कारण:</strong> {m.purpose} {m.reasonDetail ? `(${m.reasonDetail})` : ''}
+                      </p>
+                      {typeof m.remainingPills === 'number' && (
+                        <p className="text-[11px] font-bold text-coral">
+                          📊 आपकी {m.remainingPills} गोली खाना अभी बचा है
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {afterMealMeds.length > 0 && (
+                <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 space-y-2">
+                  <div className="flex items-center gap-1.5 font-bold text-emerald-800">
+                    <Utensils size={14} />
+                    <span>🍛 अगर आपने खाना खा लिया है, तो ये गोली खा लीजिएगा:</span>
+                  </div>
+                  {afterMealMeds.map((m) => (
+                    <div key={m.id} className="p-2 rounded-xl bg-paper border border-emerald-500/20 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-ink text-sm">💊 {m.medicineName}</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-800">
+                          {m.doseQty || '1 गोली'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-ink-muted">
+                        <strong>कारण:</strong> {m.purpose} {m.reasonDetail ? `(${m.reasonDetail})` : ''}
+                      </p>
+                      {typeof m.remainingPills === 'number' && (
+                        <p className="text-[11px] font-bold text-coral">
+                          📊 आपकी {m.remainingPills} गोली खाना अभी बचा है
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {anytimeMeds.length > 0 && (
+                <div className="p-3 rounded-2xl bg-blue-500/10 border border-blue-500/30 space-y-2">
+                  <div className="flex items-center gap-1.5 font-bold text-blue-800">
+                    <Pill size={14} />
+                    <span>⏰ अन्य नियमित दवाई:</span>
+                  </div>
+                  {anytimeMeds.map((m) => (
+                    <div key={m.id} className="p-2 rounded-xl bg-paper border border-blue-500/20 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-ink text-sm">💊 {m.medicineName}</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-800">
+                          {m.doseQty || '1 गोली'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-ink-muted">
+                        <strong>कारण:</strong> {m.purpose} • {getMealRelationHindi(m.mealRelation)}
+                      </p>
+                      {typeof m.remainingPills === 'number' && (
+                        <p className="text-[11px] font-bold text-coral">
+                          📊 आपकी {m.remainingPills} गोली खाना अभी बचा है
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Two Big User Decision Buttons: Taken vs Going to Eat (30-min Retry) */}
+            <div className="p-4 bg-paper-dim/30 border-t border-paper-dim space-y-2">
+              <button
+                type="button"
+                onClick={handleMarkTaken}
+                className="w-full py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md cursor-pointer"
+              >
+                <CheckCircle2 size={18} /> ✅ गोली खा ली (अब कॉल बंद करें)
+              </button>
+              <button
+                type="button"
+                onClick={handleSnooze30Min}
+                className="w-full py-2.5 px-4 rounded-2xl bg-amber-500 hover:bg-amber-600 text-navy font-bold text-xs flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+              >
+                <Clock size={16} /> ⏳ अभी खाने वाले हैं (30 मिनट बाद फिर कॉल करें)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

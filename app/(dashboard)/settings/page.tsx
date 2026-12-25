@@ -8,6 +8,8 @@ import {
   createFullBackupPayload,
   mergeBackupFromJson,
   restoreFullBackupFromJson,
+  hasSafetyUndoSnapshot,
+  restoreSafetyUndoSnapshot,
 } from '@/lib/utils/fullBackupRestore';
 import {
   Database, UserCheck, LogOut, ArrowRightLeft, ShieldCheck, RefreshCw, Sparkles,
@@ -23,6 +25,8 @@ export default function SettingsPage() {
   const [isPasteOpen, setIsPasteOpen] = useState(false);
   const [pasteJson, setPasteJson] = useState('');
   const [isBusy, setIsBusy] = useState(false);
+  const [hasUndoSnap, setHasUndoSnap] = useState(false);
+  const [apkVerInfo, setApkVerInfo] = useState<{ versionName: string; versionCode: number } | null>(null);
   const [cloudInfo, setCloudInfo] = useState<{
     found: boolean;
     updatedAt: string | null;
@@ -55,8 +59,34 @@ export default function SettingsPage() {
     const u = getActiveUser();
     setCurrentUser(u);
     setKnownUsers(getKnownUsers());
+    setHasUndoSnap(hasSafetyUndoSnapshot());
     fetchCloudStatus(u);
+    try {
+      const bridge = (window as any).FamilyWealthAndroidBridge;
+      if (bridge && typeof bridge.getAppVersionJson === 'function') {
+        const info = JSON.parse(bridge.getAppVersionJson() || '{}');
+        setApkVerInfo({
+          versionName: String(info.versionName || ''),
+          versionCode: Number(info.versionCode || 0),
+        });
+      }
+    } catch {}
   }, []);
+
+  const handleSafetyUndo = async () => {
+    if (!confirm('क्या आप पिछले सिंक/मर्ज से ठीक पहले वाला लोकल डेटा वापस लाना चाहते हैं?')) return;
+    setIsBusy(true);
+    try {
+      const res = await restoreSafetyUndoSnapshot();
+      setCloudStatus(`✅ पिछला लोकल डेटा (${res.keysRestored} रिकॉर्ड्स) वापस आ गया! पेज रीफ्रेश हो रहा है...`);
+      setTimeout(() => {
+        window.location.href = '/home';
+      }, 900);
+    } catch (e: any) {
+      setCloudStatus(`⚠️ ${e?.message || 'Undo असफल रहा'}`);
+      setIsBusy(false);
+    }
+  };
 
   const handlePushToCloud = async () => {
     setIsBusy(true);
@@ -346,6 +376,36 @@ export default function SettingsPage() {
               <span>{cloudStatus}</span>
             </div>
           )}
+
+          {hasUndoSnap && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handleSafetyUndo}
+              className="w-full py-1.5 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-800 text-[11px] font-bold cursor-pointer"
+            >
+              ↩️ पिछला लोकल डेटा वापस लाएँ (Safety Undo)
+            </button>
+          )}
+
+          <div className="p-2.5 rounded-xl bg-paper-dim/30 border border-paper-dim flex items-center justify-between gap-2 text-[11px]">
+            <div>
+              <p className="font-bold text-ink">
+                📱 नया Android APK (कैमरा फ़ोटो + दवाई AI कॉल अलार्म फिक्स)
+              </p>
+              <p className="text-[10px] text-ink-muted">
+                {apkVerInfo ? `इंस्टॉल्ड APK: v${apkVerInfo.versionName} (Code ${apkVerInfo.versionCode})` : 'Android ऐप (v1.2.5) सीधे डाउनलोड करें'}
+              </p>
+            </div>
+            <a
+              href="https://github.com/aibuilder2/family-wealth-tracker-superapp/releases/download/latest-apk/FamilyWealthApp.apk"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1.5 rounded-lg bg-gold text-navy font-bold text-[10px] shrink-0 hover:bg-gold-light"
+            >
+              APK डाउनलोड
+            </a>
+          </div>
         </div>
 
         {/* 1-Click Full Backup & Restore (For Switching PWA -> APK or Phone Change) */}

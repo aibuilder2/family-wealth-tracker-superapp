@@ -1,8 +1,8 @@
 // Offline-First App Shell + Network-First Navigation Service Worker for Family Wealth App
 // Keeps all UI/routes working offline while ensuring live updates deploy automatically when online.
 
-const SHELL_CACHE = 'fwa-shell-v2';
-const RUNTIME_CACHE = 'fwa-runtime-v2';
+const SHELL_CACHE = 'fwa-shell-v3';
+const RUNTIME_CACHE = 'fwa-runtime-v3';
 
 // Core app routes & shell assets to pre-cache silently on install for offline launch
 const PRECACHE_ROUTES = [

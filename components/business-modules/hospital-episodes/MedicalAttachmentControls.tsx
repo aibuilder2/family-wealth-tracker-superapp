@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useId } from 'react';
 import { Camera, Image as ImageIcon, FileText, X, Eye, Download, Printer, Loader2, ExternalLink } from 'lucide-react';
 import {
   StoredMediaAttachment,
   processAndStoreMedicalFile,
+  processDataUrlAndStore,
   getAttachmentDataUrl,
   deleteAttachmentData,
 } from '@/lib/utils/mediaStorage';
@@ -16,11 +17,83 @@ interface AttachmentPickerProps {
   onPreview?: (att: StoredMediaAttachment) => void;
 }
 
+declare global {
+  interface Window {
+    __onAndroidNativeMedia?: (jsonPayload: string) => void;
+    __androidNativeMediaHandlers?: Map<string, (payload: any) => void>;
+  }
+}
+
+function getAndroidBridgeInfo(): { hasNativeMedia: boolean; versionCode: number } {
+  if (typeof window === 'undefined') return { hasNativeMedia: false, versionCode: 999 };
+  const bridge = (window as any).FamilyWealthAndroidBridge;
+  if (!bridge) return { hasNativeMedia: false, versionCode: 999 };
+  try {
+    const info = JSON.parse(bridge.getAppVersionJson() || '{}');
+    return {
+      hasNativeMedia: Boolean(info.hasNativeMedia && typeof bridge.openNativeMediaPicker === 'function'),
+      versionCode: Number(info.versionCode || 1),
+    };
+  } catch {
+    return { hasNativeMedia: false, versionCode: 100 };
+  }
+}
+
 export function AttachmentPicker({ label, attachment, onChange, onPreview }: AttachmentPickerProps) {
+  const pickerTag = useId();
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
   const pdfRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
+  const [androidInfo, setAndroidInfo] = useState<{ hasNativeMedia: boolean; versionCode: number }>({
+    hasNativeMedia: false,
+    versionCode: 999,
+  });
+
+  useEffect(() => {
+    setAndroidInfo(getAndroidBridgeInfo());
+
+    if (!window.__androidNativeMediaHandlers) {
+      window.__androidNativeMediaHandlers = new Map();
+    }
+    window.__onAndroidNativeMedia = (jsonPayload: string) => {
+      try {
+        const parsed = JSON.parse(jsonPayload);
+        const handler = window.__androidNativeMediaHandlers?.get(parsed.tag);
+        if (handler) handler(parsed);
+      } catch (err) {
+        console.error('Native media bridge parse failed', err);
+      }
+    };
+
+    const handler = async (payload: any) => {
+      if (!payload?.ok || !payload?.dataUrl) {
+        setLoading(false);
+        if (payload?.error && payload.error !== 'cancelled') {
+          alert(`फ़ोटो जोड़ने में समस्या: ${payload.error}`);
+        }
+        return;
+      }
+      try {
+        const processed = await processDataUrlAndStore({
+          dataUrl: payload.dataUrl,
+          name: payload.name,
+          mimeType: payload.mimeType,
+          size: payload.size,
+        });
+        onChange(processed);
+      } catch {
+        alert('फ़ाइल प्रोसेस करने में समस्या आई, कृपया पुनः प्रयास करें।');
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    window.__androidNativeMediaHandlers.set(pickerTag, handler);
+    return () => {
+      window.__androidNativeMediaHandlers?.delete(pickerTag);
+    };
+  }, [pickerTag, onChange]);
 
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -38,6 +111,21 @@ export function AttachmentPicker({ label, attachment, onChange, onPreview }: Att
     }
   };
 
+  const triggerPick = (mode: 'camera' | 'gallery' | 'pdf') => {
+    if (androidInfo.hasNativeMedia && (window as any).FamilyWealthAndroidBridge?.openNativeMediaPicker) {
+      setLoading(true);
+      try {
+        (window as any).FamilyWealthAndroidBridge.openNativeMediaPicker(pickerTag, mode);
+        return;
+      } catch {
+        setLoading(false);
+      }
+    }
+    if (mode === 'camera') cameraRef.current?.click();
+    else if (mode === 'pdf') pdfRef.current?.click();
+    else galleryRef.current?.click();
+  };
+
   const handleRemove = async () => {
     if (attachment?.storageKey) {
       await deleteAttachmentData(attachment.storageKey);
@@ -47,6 +135,7 @@ export function AttachmentPicker({ label, attachment, onChange, onPreview }: Att
 
   const thumbSrc = attachment?.inlinePreview || attachment?.remoteUrl;
   const isImg = attachment ? attachment.mimeType !== 'application/pdf' : false;
+  const isLegacyApk = androidInfo.versionCode < 105;
 
   return (
     <div className="p-2.5 rounded-xl bg-paper-dim/25 border border-paper-dim space-y-2">
@@ -59,7 +148,7 @@ export function AttachmentPicker({ label, attachment, onChange, onPreview }: Att
         )}
       </div>
 
-      {/* Hidden inputs for Camera, Gallery, PDF */}
+      {/* Hidden inputs for PWA / Desktop / fallback browsers */}
       <input
         ref={cameraRef}
         type="file"
@@ -132,34 +221,41 @@ export function AttachmentPicker({ label, attachment, onChange, onPreview }: Att
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-3 gap-1.5 text-[10px] font-bold">
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => cameraRef.current?.click()}
-            className="py-1.5 px-2 rounded-lg bg-paper border border-paper-dim hover:border-gold/60 text-ink flex items-center justify-center gap-1 cursor-pointer transition-all"
-          >
-            <Camera size={12} className="text-gold" />
-            <span>कैमरा</span>
-          </button>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => galleryRef.current?.click()}
-            className="py-1.5 px-2 rounded-lg bg-paper border border-paper-dim hover:border-blue-500/50 text-ink flex items-center justify-center gap-1 cursor-pointer transition-all"
-          >
-            <ImageIcon size={12} className="text-blue-500" />
-            <span>गैलरी</span>
-          </button>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => pdfRef.current?.click()}
-            className="py-1.5 px-2 rounded-lg bg-paper border border-paper-dim hover:border-rose-500/50 text-ink flex items-center justify-center gap-1 cursor-pointer transition-all"
-          >
-            <FileText size={12} className="text-rose-500" />
-            <span>PDF चुनें</span>
-          </button>
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-3 gap-1.5 text-[10px] font-bold">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => triggerPick('camera')}
+              className="py-1.5 px-2 rounded-lg bg-paper border border-paper-dim hover:border-gold/60 text-ink flex items-center justify-center gap-1 cursor-pointer transition-all"
+            >
+              <Camera size={12} className="text-gold" />
+              <span>कैमरा</span>
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => triggerPick('gallery')}
+              className="py-1.5 px-2 rounded-lg bg-paper border border-paper-dim hover:border-blue-500/50 text-ink flex items-center justify-center gap-1 cursor-pointer transition-all"
+            >
+              <ImageIcon size={12} className="text-blue-500" />
+              <span>गैलरी</span>
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => triggerPick('pdf')}
+              className="py-1.5 px-2 rounded-lg bg-paper border border-paper-dim hover:border-rose-500/50 text-ink flex items-center justify-center gap-1 cursor-pointer transition-all"
+            >
+              <FileText size={12} className="text-rose-500" />
+              <span>PDF चुनें</span>
+            </button>
+          </div>
+          {isLegacyApk && (
+            <p className="text-[10px] text-amber-700 bg-amber-500/10 px-2 py-1 rounded-lg">
+              📱 कैमरा/फ़ोटो हमेशा चलने के लिए Settings से नया APK v1.2.5 इंस्टॉल कर लें।
+            </p>
+          )}
         </div>
       )}
     </div>
@@ -181,7 +277,6 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
       return;
     }
     let active = true;
-    // Immediately display inlinePreview/remoteUrl if available while IndexedDB resolves
     const immediate = attachment.remoteUrl || attachment.inlinePreview || null;
     if (immediate) setDataUrl(immediate);
     setLoading(!immediate);
@@ -240,7 +335,6 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-sm animate-in fade-in">
       <div className="w-full max-w-3xl bg-paper rounded-2xl border border-paper-dim shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        {/* Header */}
         <div className="px-4 py-3 bg-navy text-paper flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h4 className="text-xs sm:text-sm font-bold truncate">{attachment.name}</h4>
@@ -280,7 +374,6 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
           </div>
         </div>
 
-        {/* Body */}
         <div className="flex-1 overflow-auto p-3 bg-black/5 flex flex-col items-center justify-center min-h-[320px] gap-2">
           {loading ? (
             <div className="flex flex-col items-center gap-2 text-ink-muted text-xs py-12">

@@ -295,7 +295,7 @@ export async function createFullBackupPayload(includeMedia = true): Promise<Full
   for (let i = 0; i < window.localStorage.length; i++) {
     const key = window.localStorage.key(i);
     if (!key) continue;
-    if (key.startsWith('fwa_')) {
+    if (key.startsWith('fwa_') && key !== SAFETY_UNDO_KEY && !key.endsWith(`__${SAFETY_UNDO_KEY}`)) {
       const val = rawGet(key);
       if (val !== null) {
         localStorageData[key] = val;
@@ -316,12 +316,39 @@ export async function createFullBackupPayload(includeMedia = true): Promise<Full
   };
 }
 
+const SAFETY_UNDO_KEY = 'fwa_safety_undo_snapshot';
+
+export async function saveSafetyUndoSnapshot(): Promise<void> {
+  try {
+    const current = await createFullBackupPayload(false);
+    if (Object.keys(current.localStorageData).length > 0) {
+      const { rawSet } = getRawStorageAccess();
+      rawSet(SAFETY_UNDO_KEY, JSON.stringify(current));
+    }
+  } catch {}
+}
+
+export function hasSafetyUndoSnapshot(): boolean {
+  if (typeof window === 'undefined') return false;
+  const { rawGet } = getRawStorageAccess();
+  return Boolean(rawGet(SAFETY_UNDO_KEY));
+}
+
+export async function restoreSafetyUndoSnapshot(): Promise<{ keysRestored: number }> {
+  const { rawGet } = getRawStorageAccess();
+  const raw = rawGet(SAFETY_UNDO_KEY);
+  if (!raw) throw new Error('कोई पिछला सेफ्टी बैकअप उपलब्ध नहीं है।');
+  const res = await restoreFullBackupFromJson(raw);
+  return { keysRestored: res.keysRestored };
+}
+
 /**
  * Safe non-destructive merge: keeps all existing local entries AND adds/merges missing cloud records.
  */
 export async function mergeBackupFromJson(
   rawJson: string
 ): Promise<{ keysMerged: number; mediaRestored: number }> {
+  await saveSafetyUndoSnapshot();
   const parsed = JSON.parse(rawJson.trim()) as FullAppBackupPayload;
   if (!parsed || typeof parsed !== 'object' || !parsed.localStorageData) {
     throw new Error('यह सही Family Wealth बैकअप फ़ाइल नहीं है।');
@@ -333,7 +360,7 @@ export async function mergeBackupFromJson(
 
   for (const [k, v] of entries) {
     if (!k.startsWith('fwa_') || typeof v !== 'string') continue;
-    if (k === 'fwa_active_user' || k.startsWith('fwa_cloud_')) continue;
+    if (k === 'fwa_active_user' || k.startsWith('fwa_cloud_') || k === SAFETY_UNDO_KEY) continue;
     const existing = rawGet(k);
     const merged = mergeStorageValue(k, existing, v);
     if (merged !== existing) {
@@ -359,7 +386,7 @@ export async function restoreFullBackupFromJson(
   let keysRestored = 0;
 
   for (const [k, v] of entries) {
-    if (k.startsWith('fwa_') && typeof v === 'string') {
+    if (k.startsWith('fwa_') && typeof v === 'string' && k !== SAFETY_UNDO_KEY) {
       rawSet(k, v);
       keysRestored++;
     }

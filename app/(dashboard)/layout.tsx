@@ -6,6 +6,7 @@ import { BottomNav } from '@/components/ui/BottomNav';
 import { AddTransactionModal } from '@/components/money/AddTransactionModal';
 import { useFamilyStore } from '@/lib/store/familyStore';
 import { CloudSyncController } from '@/components/system/CloudSyncController';
+import { MedicineAlarmController } from '@/components/system/MedicineAlarmController';
 import Link from 'next/link';
 
 export default function DashboardLayout({
@@ -98,6 +99,9 @@ export default function DashboardLayout({
 
         {/* Global Quick Add Popup */}
         <AddTransactionModal />
+
+        {/* Global Medicine High-Sound Alarm & AI Calling Reminder */}
+        <MedicineAlarmController />
       </div>
     </div>
   );

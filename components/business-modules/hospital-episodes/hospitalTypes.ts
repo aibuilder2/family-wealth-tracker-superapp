@@ -142,15 +142,55 @@ export function computeEpisodeBillingSummary(ep: HospitalEpisode): EpisodeBillin
   };
 }
 
+export type MealRelation = 'before_meal' | 'after_meal' | 'anytime';
+export type MedicineSlotKey = 'morning' | 'afternoon' | 'night' | 'custom';
+export type MedicineAlertMode = 'ai_call' | 'alarm' | 'both';
+
+export interface MedicineTimetableSettings {
+  morningTime: string;   // auto-default '10:00' (10 AM)
+  afternoonTime: string; // auto-default '14:00' (2 PM)
+  nightTime: string;     // auto-default '21:00' (9 PM)
+  defaultMode: MedicineAlertMode;
+  ringEnabled: boolean;
+  highVolume: boolean;
+}
+
+export const DEFAULT_TIMETABLE_SETTINGS: MedicineTimetableSettings = {
+  morningTime: '10:00',
+  afternoonTime: '14:00',
+  nightTime: '21:00',
+  defaultMode: 'both',
+  ringEnabled: true,
+  highVolume: true,
+};
+
 export interface RegularMedicine {
   id: string;
   memberId?: string;
   memberName: string;
+  episodeId?: string;
+  episodeTitle?: string;
   medicineName: string;
-  dosageTiming: string; // e.g. '1 गोली रोज सुबह खाली पेट'
-  purpose: string; // e.g. 'शुगर / ब्लड प्रेशर'
+  doseQty?: string; // e.g. '1 गोली'
+  mealRelation?: MealRelation; // 'before_meal' | 'after_meal' | 'anytime'
+  scheduleSlots?: MedicineSlotKey[];
+  customTimes?: {
+    morning?: string;
+    afternoon?: string;
+    night?: string;
+    custom?: string;
+  };
+  dosageTiming: string; // e.g. '1 गोली सुबह/दोपहर/रात (खाने के बाद)'
+  purpose: string; // किस कारण / बीमारी के लिए
+  reasonDetail?: string; // डॉक्टर के विस्तृत निर्देश व कारण
   prescribedBy?: string;
   startDate: string;
+  durationDays?: number;
+  totalPills?: number;
+  remainingPills?: number;
+  alertMode?: MedicineAlertMode;
+  alarmEnabled?: boolean;
+  takenHistory?: Record<string, string[]>; // { "YYYY-MM-DD": ["morning", "afternoon"] }
   status: 'active' | 'stopped';
   notes?: string;
   prescriptionAttachment?: StoredMediaAttachment;
@@ -160,6 +200,7 @@ export interface MemberRoutineTest {
   id: string;
   memberId?: string;
   memberName: string;
+  diseaseName?: string; // किस बीमारी की रिपोर्ट है
   testName: string;
   date: string;
   resultValue: string; // e.g. '118 mg/dL' or '6.8%'
@@ -393,6 +434,106 @@ export function printEpisodePdfSummary(
         <table>
           <thead><tr><th>दिनांक</th><th>रिपोर्ट नाम</th><th>प्रकार</th><th>निष्कर्ष / टिप्पणी</th></tr></thead>
           <tbody>${reportRows || '<tr><td colspan="4">कोई दैनिक रिपोर्ट दर्ज नहीं</td></tr>'}</tbody>
+        </table>
+        <script>setTimeout(() => window.print(), 400);</script>
+      </body>
+    </html>
+  `);
+  win.document.close();
+}
+
+export function getMealRelationHindi(rel?: MealRelation): string {
+  if (rel === 'before_meal') return '🍽️ खाने से पहले (खाली पेट)';
+  if (rel === 'after_meal') return '🍛 खाने के बाद';
+  return '⏰ सामान्य / किसी भी समय';
+}
+
+export function printMedicineDischargeReport(
+  medicines: RegularMedicine[],
+  memberLabel: string,
+  timetable: MedicineTimetableSettings
+) {
+  const win = window.open('', '_blank');
+  if (!win) {
+    alert('कृपया पॉप-अप अनुमति दें ताकि डिस्चार्ज दवाई रिपोर्ट खुल सके।');
+    return;
+  }
+
+  const rows = medicines
+    .map((m) => {
+      const slots = m.scheduleSlots && m.scheduleSlots.length > 0 ? m.scheduleSlots : ['morning', 'night'];
+      const mTime = m.customTimes?.morning || timetable.morningTime || '10:00';
+      const aTime = m.customTimes?.afternoon || timetable.afternoonTime || '14:00';
+      const nTime = m.customTimes?.night || timetable.nightTime || '21:00';
+      const slotLabels = slots
+        .map((s) =>
+          s === 'morning'
+            ? `सुबह (${mTime})`
+            : s === 'afternoon'
+            ? `दोपहर (${aTime})`
+            : s === 'night'
+            ? `रात (${nTime})`
+            : `अन्य (${m.customTimes?.custom || '16:00'})`
+        )
+        .join('<br/>');
+
+      return `
+        <tr>
+          <td><strong>${m.medicineName}</strong><br/><small>${m.doseQty || '1 गोली'}</small>${
+            m.episodeTitle ? `<br/><small style="color:#0369a1;">🏥 ${m.episodeTitle}</small>` : ''
+          }</td>
+          <td>${m.memberName}</td>
+          <td><strong>${getMealRelationHindi(m.mealRelation)}</strong><br/><small>${slotLabels}</small></td>
+          <td><strong>${m.purpose}</strong>${m.reasonDetail ? `<br/><small style="color:#475569">${m.reasonDetail}</small>` : ''}</td>
+          <td style="text-align:center;">${
+            m.remainingPills !== undefined
+              ? `<strong>${m.remainingPills}</strong>${m.totalPills ? ` / ${m.totalPills}` : ''} शेष`
+              : '-'
+          }</td>
+          <td>${m.prescribedBy || '-'}<br/><small>${m.status === 'active' ? '🟢 चालू' : '⏸️ बंद'}</small></td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  win.document.write(`
+    <!doctype html>
+    <html lang="hi">
+      <head>
+        <meta charset="utf-8" />
+        <title>डिस्चार्ज व दवाई सेवन रिपोर्ट - ${memberLabel}</title>
+        <style>
+          body { font-family: system-ui, -apple-system, sans-serif; padding: 24px; color: #0f172a; font-size: 12px; }
+          h1 { margin: 0 0 4px 0; font-size: 18px; }
+          .sub { color: #475569; margin-bottom: 14px; }
+          table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+          th, td { border: 1px solid #cbd5e1; padding: 8px; text-align: left; vertical-align: top; }
+          th { background: #f1f5f9; }
+          @media print { .no-print { display: none; } }
+        </style>
+      </head>
+      <body>
+        <div class="no-print" style="margin-bottom:12px;">
+          <button onclick="window.print()" style="padding:8px 16px;background:#0f172a;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:bold;">
+            🖨️ PDF में सेव / प्रिंट करें
+          </button>
+        </div>
+        <h1>💊 डिस्चार्ज व दैनिक दवाई चार्ट (Detailed Medicine Schedule Report)</h1>
+        <div class="sub">
+          मरीज़: <strong>${memberLabel}</strong> • डिफ़ॉल्ट टाइमटेबल: सुबह ${timetable.morningTime} | दोपहर ${timetable.afternoonTime} | रात ${timetable.nightTime}
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>दवाई व मात्रा</th>
+              <th>मरीज़</th>
+              <th>कब खाना है (समय व भोजन नियम)</th>
+              <th>कारण / किस बीमारी के लिए</th>
+              <th>बची गोलियाँ</th>
+              <th>डॉक्टर / स्थिति</th>
+            </tr>
+          </thead>
+          <tbody>${rows || '<tr><td colspan="6">कोई दवाई दर्ज नहीं</td></tr>'}</tbody>
         </table>
         <script>setTimeout(() => window.print(), 400);</script>
       </body>

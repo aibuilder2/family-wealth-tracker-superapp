@@ -1,24 +1,35 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Pill, TestTube2, Plus, Eye, Trash2, CheckCircle2, Clock, Edit3, X,
-  User, Calendar, AlertCircle
+  User, Calendar, BellRing, PhoneCall, Printer, Settings2, Volume2, Utensils
 } from 'lucide-react';
 import { Mono } from '@/components/ui/Mono';
 import { Member } from '@/types';
 import { StoredMediaAttachment } from '@/lib/utils/mediaStorage';
 import {
+  DEFAULT_TIMETABLE_SETTINGS,
+  HospitalEpisode,
+  MealRelation,
+  MedicineAlertMode,
+  MedicineSlotKey,
+  MedicineTimetableSettings,
   RegularMedicine,
   MemberRoutineTest,
   PaidByType,
   SettlementStatus,
+  getMealRelationHindi,
+  printMedicineDischargeReport,
 } from './hospitalTypes';
 import { AttachmentPicker } from './MedicalAttachmentControls';
+
+const ALARM_SETTINGS_KEY = 'fwa_medicine_alarm_settings_v1';
 
 interface MemberHealthPanelsProps {
   mode: 'medicines' | 'routine_tests';
   members: Member[];
+  episodes?: HospitalEpisode[];
   selectedMemberName: string; // 'ALL' or specific member.name
   medicines: RegularMedicine[];
   routineTests: MemberRoutineTest[];
@@ -31,9 +42,20 @@ interface MemberHealthPanelsProps {
   onPreviewAttachment: (att: StoredMediaAttachment) => void;
 }
 
+function formatHHMMTo12h(hhmm: string): string {
+  const [hStr, mStr] = (hhmm || '10:00').split(':');
+  const h = Number(hStr);
+  const m = mStr || '00';
+  if (isNaN(h)) return hhmm;
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${m} ${ampm}`;
+}
+
 export function MemberHealthPanels({
   mode,
   members,
+  episodes = [],
   selectedMemberName,
   medicines,
   routineTests,
@@ -45,25 +67,59 @@ export function MemberHealthPanels({
   onDeleteRoutineTest,
   onPreviewAttachment,
 }: MemberHealthPanelsProps) {
+  // Global Timetable & AI Call/Alarm Settings (auto-defaults 10:00 AM, 2:00 PM, 9:00 PM)
+  const [timetable, setTimetable] = useState<MedicineTimetableSettings>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem(ALARM_SETTINGS_KEY);
+        if (saved) return { ...DEFAULT_TIMETABLE_SETTINGS, ...JSON.parse(saved) };
+      } catch {}
+    }
+    return DEFAULT_TIMETABLE_SETTINGS;
+  });
+  const [isTimetableOpen, setIsTimetableOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ALARM_SETTINGS_KEY, JSON.stringify(timetable));
+      window.dispatchEvent(new Event('fwa-medicine-updated'));
+      window.dispatchEvent(new Event('fwa-local-data-changed'));
+    } catch {}
+  }, [timetable]);
+
   // Medicine Modal State
   const [isMedModalOpen, setIsMedModalOpen] = useState(false);
   const [editingMedId, setEditingMedId] = useState<string | null>(null);
   const [medMemberName, setMedMemberName] = useState(
     selectedMemberName !== 'ALL' ? selectedMemberName : (members[0]?.name || 'सदस्य')
   );
+  const [medEpisodeId, setMedEpisodeId] = useState('');
   const [medName, setMedName] = useState('');
+  const [medDoseQty, setMedDoseQty] = useState('1 गोली');
+  const [medMealRel, setMedMealRel] = useState<MealRelation>('after_meal');
+  const [medSlots, setMedSlots] = useState<MedicineSlotKey[]>(['morning', 'afternoon', 'night']);
+  const [medCustomMorn, setMedCustomMorn] = useState('');
+  const [medCustomAft, setMedCustomAft] = useState('');
+  const [medCustomNight, setMedCustomNight] = useState('');
+  const [medCustomExtra, setMedCustomExtra] = useState('16:30');
   const [medDosage, setMedDosage] = useState('');
   const [medPurpose, setMedPurpose] = useState('');
+  const [medReasonDetail, setMedReasonDetail] = useState('');
   const [medDoctor, setMedDoctor] = useState('');
   const [medStartDate, setMedStartDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [medTotalPills, setMedTotalPills] = useState<number | ''>(10);
+  const [medRemainingPills, setMedRemainingPills] = useState<number | ''>(10);
+  const [medAlertMode, setMedAlertMode] = useState<MedicineAlertMode>('both');
+  const [medAlarmEnabled, setMedAlarmEnabled] = useState(true);
   const [medNotes, setMedNotes] = useState('');
   const [medAttachment, setMedAttachment] = useState<StoredMediaAttachment | undefined>(undefined);
 
-  // Routine Test Modal State
+  // Routine Test / Disease Report Modal State
   const [isTestModalOpen, setIsTestModalOpen] = useState(false);
   const [testMemberName, setTestMemberName] = useState(
     selectedMemberName !== 'ALL' ? selectedMemberName : (members[0]?.name || 'सदस्य')
   );
+  const [testDiseaseName, setTestDiseaseName] = useState('');
   const [testName, setTestName] = useState('');
   const [testDate, setTestDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [testResult, setTestResult] = useState('');
@@ -89,41 +145,120 @@ export function MemberHealthPanels({
     if (existing) {
       setEditingMedId(existing.id);
       setMedMemberName(existing.memberName);
+      setMedEpisodeId(existing.episodeId || '');
       setMedName(existing.medicineName);
+      setMedDoseQty(existing.doseQty || '1 गोली');
+      setMedMealRel(existing.mealRelation || 'after_meal');
+      setMedSlots(
+        existing.scheduleSlots && existing.scheduleSlots.length > 0
+          ? existing.scheduleSlots
+          : ['morning', 'night']
+      );
+      setMedCustomMorn(existing.customTimes?.morning || '');
+      setMedCustomAft(existing.customTimes?.afternoon || '');
+      setMedCustomNight(existing.customTimes?.night || '');
+      setMedCustomExtra(existing.customTimes?.custom || '16:30');
       setMedDosage(existing.dosageTiming);
       setMedPurpose(existing.purpose);
+      setMedReasonDetail(existing.reasonDetail || '');
       setMedDoctor(existing.prescribedBy || '');
       setMedStartDate(existing.startDate);
+      setMedTotalPills(existing.totalPills ?? '');
+      setMedRemainingPills(existing.remainingPills ?? '');
+      setMedAlertMode(existing.alertMode || timetable.defaultMode || 'both');
+      setMedAlarmEnabled(existing.alarmEnabled !== false);
       setMedNotes(existing.notes || '');
       setMedAttachment(existing.prescriptionAttachment);
     } else {
       setEditingMedId(null);
-      setMedMemberName(selectedMemberName !== 'ALL' ? selectedMemberName : (members[0]?.name || 'सदस्य'));
+      const defaultMember =
+        selectedMemberName !== 'ALL' ? selectedMemberName : (members[0]?.name || 'सदस्य');
+      setMedMemberName(defaultMember);
+      const matchingEp = episodes.find((e) => e.patientName === defaultMember);
+      setMedEpisodeId(matchingEp?.id || '');
       setMedName('');
+      setMedDoseQty('1 गोली');
+      setMedMealRel('after_meal');
+      setMedSlots(['morning', 'afternoon', 'night']);
+      setMedCustomMorn('');
+      setMedCustomAft('');
+      setMedCustomNight('');
+      setMedCustomExtra('16:30');
       setMedDosage('');
       setMedPurpose('');
-      setMedDoctor('');
+      setMedReasonDetail('');
+      setMedDoctor(matchingEp?.doctorName || '');
       setMedStartDate(new Date().toISOString().split('T')[0]);
+      setMedTotalPills(10);
+      setMedRemainingPills(10);
+      setMedAlertMode(timetable.defaultMode || 'both');
+      setMedAlarmEnabled(true);
       setMedNotes('');
       setMedAttachment(undefined);
     }
     setIsMedModalOpen(true);
   };
 
+  const toggleSlot = (slot: MedicineSlotKey) => {
+    setMedSlots((prev) =>
+      prev.includes(slot) ? prev.filter((s) => s !== slot) : [...prev, slot]
+    );
+  };
+
   const submitMedicine = (e: React.FormEvent) => {
     e.preventDefault();
     if (!medName.trim()) return;
     const memberObj = members.find((m) => m.name === medMemberName);
+    const linkedEp = episodes.find((ep) => ep.id === medEpisodeId);
     const existing = editingMedId ? medicines.find((m) => m.id === editingMedId) : undefined;
+    const activeSlots: MedicineSlotKey[] = medSlots.length > 0 ? medSlots : ['morning', 'night'];
+
+    const slotText = activeSlots
+      .map((s) =>
+        s === 'morning'
+          ? `सुबह (${formatHHMMTo12h(medCustomMorn || timetable.morningTime)})`
+          : s === 'afternoon'
+          ? `दोपहर (${formatHHMMTo12h(medCustomAft || timetable.afternoonTime)})`
+          : s === 'night'
+          ? `रात (${formatHHMMTo12h(medCustomNight || timetable.nightTime)})`
+          : `विशेष (${formatHHMMTo12h(medCustomExtra)})`
+      )
+      .join(' • ');
+
+    const autoDosageSummary =
+      medDosage.trim() || `${medDoseQty} — ${slotText} (${getMealRelationHindi(medMealRel)})`;
+
+    const customTimes =
+      medCustomMorn || medCustomAft || medCustomNight || activeSlots.includes('custom')
+        ? {
+            morning: medCustomMorn || undefined,
+            afternoon: medCustomAft || undefined,
+            night: medCustomNight || undefined,
+            custom: activeSlots.includes('custom') ? medCustomExtra : undefined,
+          }
+        : undefined;
+
     onSaveMedicine({
       id: editingMedId || `med-${Date.now()}`,
       memberId: memberObj?.id,
       memberName: medMemberName,
+      episodeId: linkedEp?.id,
+      episodeTitle: linkedEp?.title,
       medicineName: medName.trim(),
-      dosageTiming: medDosage.trim() || 'रोजाना डॉक्टर के अनुसार',
-      purpose: medPurpose.trim() || 'नियमित स्वास्थ्य',
+      doseQty: medDoseQty.trim() || '1 गोली',
+      mealRelation: medMealRel,
+      scheduleSlots: activeSlots,
+      customTimes,
+      dosageTiming: autoDosageSummary,
+      purpose: medPurpose.trim() || 'इलाज / रिकवरी',
+      reasonDetail: medReasonDetail.trim() || undefined,
       prescribedBy: medDoctor.trim() || undefined,
       startDate: medStartDate,
+      totalPills: medTotalPills !== '' ? Number(medTotalPills) : undefined,
+      remainingPills: medRemainingPills !== '' ? Number(medRemainingPills) : undefined,
+      alertMode: medAlertMode,
+      alarmEnabled: medAlarmEnabled,
+      takenHistory: existing?.takenHistory,
       status: existing?.status || 'active',
       notes: medNotes.trim() || undefined,
       prescriptionAttachment: medAttachment,
@@ -131,8 +266,27 @@ export function MemberHealthPanels({
     setIsMedModalOpen(false);
   };
 
+  const handleQuickTakeDose = (med: RegularMedicine) => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const nextRem =
+      typeof med.remainingPills === 'number' ? Math.max(0, med.remainingPills - 1) : undefined;
+    const prevHist = med.takenHistory || {};
+    const prevToday = prevHist[todayStr] || [];
+    const hr = new Date().getHours();
+    const currentSlot: MedicineSlotKey = hr < 12 ? 'morning' : hr < 17 ? 'afternoon' : 'night';
+    onSaveMedicine({
+      ...med,
+      remainingPills: nextRem,
+      takenHistory: {
+        ...prevHist,
+        [todayStr]: prevToday.includes(currentSlot) ? prevToday : [...prevToday, currentSlot],
+      },
+    });
+  };
+
   const openAddRoutineTest = () => {
     setTestMemberName(selectedMemberName !== 'ALL' ? selectedMemberName : (members[0]?.name || 'सदस्य'));
+    setTestDiseaseName('');
     setTestName('');
     setTestDate(new Date().toISOString().split('T')[0]);
     setTestResult('');
@@ -183,6 +337,7 @@ export function MemberHealthPanels({
       id: `rt-${Date.now()}`,
       memberId: memberObj?.id,
       memberName: testMemberName,
+      diseaseName: testDiseaseName.trim() || undefined,
       testName: testName.trim(),
       date: testDate,
       resultValue: testResult.trim() || 'रिपोर्ट संलग्न',
@@ -201,19 +356,133 @@ export function MemberHealthPanels({
   };
 
   if (mode === 'medicines') {
+    const memberDisplayLabel = selectedMemberName === 'ALL' ? 'सभी परिवार सदस्य' : selectedMemberName;
+
     return (
       <div className="space-y-3">
+        {/* Global Medicine AI Call & High-Sound Alarm Timetable Bar */}
+        <div className="bg-navy text-paper rounded-2xl p-3.5 shadow-sm border border-gold/30 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs sm:text-sm font-bold text-gold flex items-center gap-1.5">
+                <PhoneCall size={15} /> दवाई टाइमटेबल, हाई-साउंड अलार्म व AI कॉल
+              </h4>
+              <p className="text-[10px] text-paper/80 mt-0.5">
+                ऑटो समय: 🌅 <strong>{formatHHMMTo12h(timetable.morningTime)}</strong> • ☀️{' '}
+                <strong>{formatHHMMTo12h(timetable.afternoonTime)}</strong> • 🌙{' '}
+                <strong>{formatHHMMTo12h(timetable.nightTime)}</strong> ({timetable.defaultMode === 'alarm' ? '🔔 अलार्म' : timetable.defaultMode === 'ai_call' ? '📞 AI कॉल' : '📞+🔔 दोनों'})
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent('fwa-test-medicine-alarm', {
+                      detail: {
+                        memberName: selectedMemberName !== 'ALL' ? selectedMemberName : members[0]?.name,
+                      },
+                    })
+                  )
+                }
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer shadow-xs"
+              >
+                <Volume2 size={12} /> टेस्ट कॉल / अलार्म
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsTimetableOpen(!isTimetableOpen)}
+                className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-paper text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Settings2 size={12} /> समय बदलें
+              </button>
+              <button
+                type="button"
+                onClick={() => printMedicineDischargeReport(visibleMedicines, memberDisplayLabel, timetable)}
+                className="px-2.5 py-1.5 rounded-xl bg-gold text-navy hover:bg-gold-light text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Printer size={12} /> दवाई रिपोर्ट PDF
+              </button>
+            </div>
+          </div>
+
+          {isTimetableOpen && (
+            <div className="p-3 rounded-xl bg-white/10 border border-white/15 space-y-2.5 text-xs">
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[10px] text-gold-soft font-bold mb-1">🌅 सुबह (Auto 10 AM)</label>
+                  <input
+                    type="time"
+                    value={timetable.morningTime}
+                    onChange={(e) => setTimetable({ ...timetable, morningTime: e.target.value || '10:00' })}
+                    className="w-full px-2 py-1 rounded-lg bg-paper text-ink font-mono font-bold text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-gold-soft font-bold mb-1">☀️ दोपहर (Auto 2 PM)</label>
+                  <input
+                    type="time"
+                    value={timetable.afternoonTime}
+                    onChange={(e) => setTimetable({ ...timetable, afternoonTime: e.target.value || '14:00' })}
+                    className="w-full px-2 py-1 rounded-lg bg-paper text-ink font-mono font-bold text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-gold-soft font-bold mb-1">🌙 रात (Auto 9 PM)</label>
+                  <input
+                    type="time"
+                    value={timetable.nightTime}
+                    onChange={(e) => setTimetable({ ...timetable, nightTime: e.target.value || '21:00' })}
+                    className="w-full px-2 py-1 rounded-lg bg-paper text-ink font-mono font-bold text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] text-paper/80 font-bold">मोड:</span>
+                  {(['ai_call', 'alarm', 'both'] as MedicineAlertMode[]).map((modeOpt) => (
+                    <button
+                      key={modeOpt}
+                      type="button"
+                      onClick={() => setTimetable({ ...timetable, defaultMode: modeOpt })}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                        timetable.defaultMode === modeOpt
+                          ? 'bg-gold text-navy'
+                          : 'bg-white/10 text-paper hover:bg-white/20'
+                      }`}
+                    >
+                      {modeOpt === 'ai_call' ? '📞 AI कॉल' : modeOpt === 'alarm' ? '🔔 हाई अलार्म' : '📞+🔔 दोनों'}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={timetable.ringEnabled}
+                    onChange={(e) => setTimetable({ ...timetable, ringEnabled: e.target.checked })}
+                    className="rounded text-gold"
+                  />
+                  <span>रिमाइंडर चालू रखें</span>
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
+
         <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-xs sm:text-sm font-bold text-ink flex items-center gap-1.5">
                 <Pill size={16} className="text-emerald-600" />
                 <span>
-                  नियमित / रोजाना चलने वाली दवाइयाँ ({visibleMedicines.length})
+                  डिस्चार्ज व नियमित दवाइयाँ — समय, कारण व अलार्म ({visibleMedicines.length})
                 </span>
               </h3>
               <p className="text-[11px] text-ink-muted">
-                BP, शुगर, थायरॉयड या इलाज के बाद रोज चलने वाली दवाइयाँ व डॉक्टर पर्चा यहाँ सुरक्षित रखें
+                खाने से पहले या बाद की हर गोली, कारण, बची गोलियाँ और अपने आप कॉल/अलार्म रिमाइंडर
               </p>
             </div>
             <button
@@ -221,111 +490,182 @@ export function MemberHealthPanels({
               onClick={() => openAddMedicine()}
               className="px-3 py-1.5 bg-gold text-navy text-xs font-bold rounded-xl flex items-center gap-1 hover:bg-gold-light cursor-pointer shadow-xs"
             >
-              <Plus size={14} /> नई नियमित दवाई जोड़ें
+              <Plus size={14} /> नई दवाई / शेड्यूल जोड़ें
             </button>
           </div>
 
           {visibleMedicines.length === 0 ? (
             <div className="text-center py-8 text-xs text-ink-muted bg-paper-dim/20 rounded-xl border border-dashed border-paper-dim">
               {selectedMemberName === 'ALL'
-                ? 'अभी किसी सदस्य की नियमित दवाई दर्ज नहीं है।'
-                : `${selectedMemberName} के लिए कोई नियमित दवाई दर्ज नहीं है।`}
+                ? 'अभी किसी सदस्य की डिस्चार्ज या नियमित दवाई दर्ज नहीं है।'
+                : `${selectedMemberName} के लिए कोई दवाई दर्ज नहीं है।`}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {visibleMedicines.map((med) => (
-                <div
-                  key={med.id}
-                  className={`p-3 rounded-xl border space-y-2 transition-all ${
-                    med.status === 'active'
-                      ? 'bg-paper border-emerald-500/30 shadow-2xs'
-                      : 'bg-paper-dim/30 border-paper-dim opacity-70'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-navy/10 text-ink flex items-center gap-1">
-                          <User size={10} /> {med.memberName}
-                        </span>
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            med.status === 'active'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                              : 'bg-paper-dim text-ink-muted'
-                          }`}
-                        >
-                          {med.status === 'active' ? '🟢 चालू है' : '⏸️ बंद की गई'}
-                        </span>
+              {visibleMedicines.map((med) => {
+                const slots =
+                  med.scheduleSlots && med.scheduleSlots.length > 0
+                    ? med.scheduleSlots
+                    : (['morning', 'night'] as MedicineSlotKey[]);
+                const todayStr = new Date().toISOString().split('T')[0];
+                const takenCountToday = (med.takenHistory?.[todayStr] || []).length;
+
+                return (
+                  <div
+                    key={med.id}
+                    className={`p-3 rounded-xl border space-y-2 transition-all ${
+                      med.status === 'active'
+                        ? 'bg-paper border-emerald-500/30 shadow-2xs'
+                        : 'bg-paper-dim/30 border-paper-dim opacity-70'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-navy/10 text-ink flex items-center gap-1">
+                            <User size={10} /> {med.memberName}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              med.mealRelation === 'before_meal'
+                                ? 'bg-amber-500/15 text-amber-800'
+                                : med.mealRelation === 'after_meal'
+                                ? 'bg-emerald-500/15 text-emerald-700'
+                                : 'bg-blue-500/10 text-blue-700'
+                            }`}
+                          >
+                            {getMealRelationHindi(med.mealRelation)}
+                          </span>
+                          {med.episodeTitle && (
+                            <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full bg-gold/15 text-gold-dark">
+                              🏥 {med.episodeTitle}
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="text-sm font-bold text-ink mt-1">
+                          {med.medicineName}{' '}
+                          {med.doseQty && (
+                            <span className="text-[11px] font-semibold text-gold-dark">({med.doseQty})</span>
+                          )}
+                        </h4>
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {slots.map((s) => {
+                            const t =
+                              s === 'morning'
+                                ? med.customTimes?.morning || timetable.morningTime
+                                : s === 'afternoon'
+                                ? med.customTimes?.afternoon || timetable.afternoonTime
+                                : s === 'night'
+                                ? med.customTimes?.night || timetable.nightTime
+                                : med.customTimes?.custom || '16:30';
+                            return (
+                              <span
+                                key={s}
+                                className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-paper-dim/50 text-ink"
+                              >
+                                {s === 'morning' ? '🌅' : s === 'afternoon' ? '☀️' : s === 'night' ? '🌙' : '⏰'}{' '}
+                                {formatHHMMTo12h(t)}
+                              </span>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <h4 className="text-sm font-bold text-ink mt-1">{med.medicineName}</h4>
-                      <p className="text-xs font-semibold text-gold-dark">{med.dosageTiming}</p>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openAddMedicine(med)}
+                          className="p-1.5 rounded-lg bg-paper-dim/60 hover:bg-paper-dim text-ink-muted hover:text-ink cursor-pointer"
+                          title="संपादित करें"
+                        >
+                          <Edit3 size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (confirm(`"${med.medicineName}" को हटाना चाहते हैं?`)) onDeleteMedicine(med.id);
+                          }}
+                          className="p-1.5 rounded-lg bg-paper-dim/60 hover:bg-coral/20 text-ink-muted hover:text-coral cursor-pointer"
+                          title="हटाएं"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openAddMedicine(med)}
-                        className="p-1.5 rounded-lg bg-paper-dim/60 hover:bg-paper-dim text-ink-muted hover:text-ink cursor-pointer"
-                        title="संपादित करें"
-                      >
-                        <Edit3 size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (confirm(`"${med.medicineName}" को हटाना चाहते हैं?`)) onDeleteMedicine(med.id);
-                        }}
-                        className="p-1.5 rounded-lg bg-paper-dim/60 hover:bg-coral/20 text-ink-muted hover:text-coral cursor-pointer"
-                        title="हटाएं"
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                    <div className="text-[11px] text-ink-muted space-y-0.5">
+                      <div>
+                        🎯 <strong>कारण / बीमारी:</strong> <span className="text-ink font-semibold">{med.purpose}</span>
+                        {med.reasonDetail && <span> — {med.reasonDetail}</span>}
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+                        {med.prescribedBy && <span>🩺 डॉक्टर: <strong>{med.prescribedBy}</strong></span>}
+                        <span>📅 शुरू: {med.startDate}</span>
+                        {typeof med.remainingPills === 'number' && (
+                          <span className="text-coral font-bold">
+                            💊 बची गोलियाँ: {med.remainingPills}
+                            {med.totalPills ? ` / ${med.totalPills}` : ''} शेष
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="text-[11px] text-ink-muted flex flex-wrap gap-x-3 gap-y-1">
-                    <span>🎯 बीमारी/उद्देश्य: <strong className="text-ink">{med.purpose}</strong></span>
-                    {med.prescribedBy && <span>🩺 डॉक्टर: <strong>{med.prescribedBy}</strong></span>}
-                    <span>📅 शुरू: {med.startDate}</span>
-                  </div>
-
-                  {med.notes && (
-                    <p className="text-[11px] text-ink-muted bg-paper-dim/30 p-2 rounded-lg">{med.notes}</p>
-                  )}
-
-                  <div className="flex items-center justify-between pt-1.5 border-t border-paper-dim/50">
-                    <button
-                      type="button"
-                      onClick={() => onToggleMedicineStatus(med.id)}
-                      className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
-                    >
-                      {med.status === 'active' ? 'बंद (Stopped) मार्क करें' : 'फिर से चालू करें'}
-                    </button>
-
-                    {med.prescriptionAttachment && (
-                      <button
-                        type="button"
-                        onClick={() => onPreviewAttachment(med.prescriptionAttachment!)}
-                        className="px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer hover:bg-blue-500/20"
-                      >
-                        <Eye size={12} /> पर्चा / प्रिस्क्रिप्शन देखें
-                      </button>
+                    {med.notes && (
+                      <p className="text-[11px] text-ink-muted bg-paper-dim/30 p-2 rounded-lg">{med.notes}</p>
                     )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-paper-dim/50">
+                      <div className="flex items-center gap-2">
+                        {med.status === 'active' && (
+                          <button
+                            type="button"
+                            onClick={() => handleQuickTakeDose(med)}
+                            className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 cursor-pointer flex items-center gap-1"
+                          >
+                            <CheckCircle2 size={11} /> गोली खा ली {takenCountToday > 0 ? `(आज ${takenCountToday})` : ''}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onToggleMedicineStatus(med.id)}
+                          className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                        >
+                          {med.status === 'active' ? 'बंद करें' : 'फिर चालू करें'}
+                        </button>
+                      </div>
+
+                      {med.prescriptionAttachment && (
+                        <button
+                          type="button"
+                          onClick={() => onPreviewAttachment(med.prescriptionAttachment!)}
+                          className="px-2 py-1 rounded-lg bg-blue-500/10 text-blue-700 text-[10px] font-bold flex items-center gap-1.5 cursor-pointer hover:bg-blue-500/20"
+                        >
+                          {med.prescriptionAttachment.inlinePreview &&
+                            med.prescriptionAttachment.mimeType !== 'application/pdf' && (
+                              <img
+                                src={med.prescriptionAttachment.inlinePreview}
+                                alt="Rx"
+                                className="w-5 h-5 rounded object-cover"
+                              />
+                            )}
+                          <Eye size={12} /> पर्चा देखें
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
 
-        {/* Add / Edit Regular Medicine Modal */}
+        {/* Add / Edit Detailed Discharge & Daily Medicine Modal */}
         {isMedModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
-            <div className="w-full max-w-md bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-3 max-h-[90vh] overflow-y-auto">
+            <div className="w-full max-w-lg bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-3 max-h-[92vh] overflow-y-auto">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-ink">
-                  {editingMedId ? 'नियमित दवाई बदलें' : '💊 नई नियमित दवाई जोड़ें'}
+                  {editingMedId ? '✏️ दवाई व समय बदलें' : '💊 नई डिस्चार्ज / दैनिक दवाई जोड़ें'}
                 </h3>
                 <button type="button" onClick={() => setIsMedModalOpen(false)} className="text-ink-muted hover:text-ink cursor-pointer">
                   <X size={16} />
@@ -333,91 +673,239 @@ export function MemberHealthPanels({
               </div>
 
               <form onSubmit={submitMedicine} className="space-y-3 text-xs">
-                <div>
-                  <label className="block text-ink-muted font-bold mb-1">परिवार सदस्य</label>
-                  <select
-                    value={medMemberName}
-                    onChange={(e) => setMedMemberName(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
-                  >
-                    {members.map((m) => (
-                      <option key={m.id} value={m.name}>
-                        {m.name} {m.relationship ? `(${m.relationship})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-ink-muted font-bold mb-1">दवाई का नाम व पावर</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="उदा. Telma 40 / Metformin 500mg / Thyronorm 50mcg"
-                    value={medName}
-                    onChange={(e) => setMedName(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-ink-muted font-bold mb-1">खुराक व समय</label>
+                    <label className="block text-ink-muted font-bold mb-1">मरीज़ (परिवार सदस्य)</label>
+                    <select
+                      value={medMemberName}
+                      onChange={(e) => setMedMemberName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                    >
+                      {members.map((m) => (
+                        <option key={m.id} value={m.name}>
+                          {m.name} {m.relationship ? `(${m.relationship})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {episodes.length > 0 && (
+                    <div>
+                      <label className="block text-ink-muted font-bold mb-1">किस भर्ती/डिस्चार्ज की दवाई है?</label>
+                      <select
+                        value={medEpisodeId}
+                        onChange={(e) => setMedEpisodeId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                      >
+                        <option value="">सामान्य / रोजाना की दवाई</option>
+                        {episodes.map((ep) => (
+                          <option key={ep.id} value={ep.id}>
+                            🏥 {ep.title} ({ep.patientName})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="sm:col-span-2">
+                    <label className="block text-ink-muted font-bold mb-1">दवाई / गोली का नाम व पावर</label>
                     <input
                       type="text"
-                      placeholder="उदा. 1 गोली सुबह खाली पेट"
-                      value={medDosage}
-                      onChange={(e) => setMedDosage(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                      required
+                      placeholder="उदा. Augmentin 625 / Pan-D / Calcium"
+                      value={medName}
+                      onChange={(e) => setMedName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
                     />
                   </div>
                   <div>
-                    <label className="block text-ink-muted font-bold mb-1">रोग / कारण</label>
+                    <label className="block text-ink-muted font-bold mb-1">मात्रा (Dose)</label>
                     <input
                       type="text"
-                      placeholder="उदा. BP / शुगर / घुटने"
+                      placeholder="1 गोली / 10ml"
+                      value={medDoseQty}
+                      onChange={(e) => setMedDoseQty(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                    />
+                  </div>
+                </div>
+
+                {/* Before / After Meal Selector */}
+                <div className="p-2.5 rounded-xl bg-paper-dim/25 border border-paper-dim space-y-2">
+                  <label className="block text-[11px] font-bold text-ink">
+                    🍽️ कब खानी है? (खाने से पहले या खाने के बाद)
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setMedMealRel('before_meal')}
+                      className={`py-1.5 px-2 rounded-lg border cursor-pointer ${
+                        medMealRel === 'before_meal'
+                          ? 'bg-amber-500 text-navy border-amber-600'
+                          : 'bg-paper text-ink-muted border-paper-dim'
+                      }`}
+                    >
+                      🍽️ खाने से पहले
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMedMealRel('after_meal')}
+                      className={`py-1.5 px-2 rounded-lg border cursor-pointer ${
+                        medMealRel === 'after_meal'
+                          ? 'bg-emerald-600 text-white border-emerald-700'
+                          : 'bg-paper text-ink-muted border-paper-dim'
+                      }`}
+                    >
+                      🍛 खाने के बाद
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMedMealRel('anytime')}
+                      className={`py-1.5 px-2 rounded-lg border cursor-pointer ${
+                        medMealRel === 'anytime'
+                          ? 'bg-navy text-gold border-navy'
+                          : 'bg-paper text-ink-muted border-paper-dim'
+                      }`}
+                    >
+                      ⏰ कभी भी
+                    </button>
+                  </div>
+
+                  {/* Slots + Optional Custom Times (Auto-default 10:00, 14:00, 21:00) */}
+                  <label className="block text-[11px] font-bold text-ink pt-1">
+                    🕒 किस-किस समय खानी है? (न बदलने पर अपने-आप 10 AM, 2 PM, 9 PM सेट रहेगा)
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        { k: 'morning', label: `🌅 सुबह (${formatHHMMTo12h(timetable.morningTime)})` },
+                        { k: 'afternoon', label: `☀️ दोपहर (${formatHHMMTo12h(timetable.afternoonTime)})` },
+                        { k: 'night', label: `🌙 रात (${formatHHMMTo12h(timetable.nightTime)})` },
+                        { k: 'custom', label: '⏰ अतिरिक्त समय' },
+                      ] as { k: MedicineSlotKey; label: string }[]
+                    ).map((slotObj) => {
+                      const active = medSlots.includes(slotObj.k);
+                      return (
+                        <button
+                          key={slotObj.k}
+                          type="button"
+                          onClick={() => toggleSlot(slotObj.k)}
+                          className={`py-1.5 px-2 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                            active
+                              ? 'bg-navy text-gold border-navy'
+                              : 'bg-paper text-ink-muted border-paper-dim'
+                          }`}
+                        >
+                          {active ? '✓ ' : ''}
+                          {slotObj.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {medSlots.includes('custom') && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <span className="text-[10px] text-ink-muted font-bold">अतिरिक्त समय चुनें:</span>
+                      <input
+                        type="time"
+                        value={medCustomExtra}
+                        onChange={(e) => setMedCustomExtra(e.target.value)}
+                        className="px-2 py-1 rounded-lg bg-paper border border-paper-dim font-mono font-bold"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Reason & Course Count */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-ink-muted font-bold mb-1">रोग / कारण (क्यों लेनी है?)</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="उदा. डिलीवरी टांके सूखने / बुखार / गैस"
                       value={medPurpose}
                       onChange={(e) => setMedPurpose(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                      className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
                     />
                   </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-ink-muted font-bold mb-1">डॉक्टर का नाम</label>
                     <input
                       type="text"
-                      placeholder="उदा. डॉ. वर्मा"
+                      placeholder="उदा. डॉ. शर्मा"
                       value={medDoctor}
                       onChange={(e) => setMedDoctor(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
                     />
                   </div>
-                  <div>
-                    <label className="block text-ink-muted font-bold mb-1">शुरू दिनांक</label>
-                    <input
-                      type="date"
-                      value={medStartDate}
-                      onChange={(e) => setMedStartDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
-                    />
-                  </div>
                 </div>
 
                 <div>
-                  <label className="block text-ink-muted font-bold mb-1">विशेष नोट्स (वैकल्पिक)</label>
+                  <label className="block text-ink-muted font-bold mb-1">विस्तृत कारण व डॉक्टर निर्देश (वैकल्पिक)</label>
                   <input
                     type="text"
-                    placeholder="खाने से पहले / चक्कर आने पर रोकें..."
-                    value={medNotes}
-                    onChange={(e) => setMedNotes(e.target.value)}
+                    placeholder="उदा. 5 दिन तक लगातार लेनी है, गुनगुने पानी से..."
+                    value={medReasonDetail}
+                    onChange={(e) => setMedReasonDetail(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
                   />
                 </div>
 
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-ink-muted font-bold mb-1">कुल गोलियाँ</label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="10"
+                      value={medTotalPills}
+                      onChange={(e) => {
+                        const v = e.target.value === '' ? '' : Number(e.target.value);
+                        setMedTotalPills(v);
+                        if (!editingMedId) setMedRemainingPills(v);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-ink-muted font-bold mb-1">बची गोलियाँ</label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="10"
+                      value={medRemainingPills}
+                      onChange={(e) => setMedRemainingPills(e.target.value === '' ? '' : Number(e.target.value))}
+                      className="w-full px-2.5 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-ink-muted font-bold mb-1">अलार्म / कॉल मोड</label>
+                    <select
+                      value={medAlertMode}
+                      onChange={(e) => setMedAlertMode(e.target.value as MedicineAlertMode)}
+                      className="w-full px-2 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                    >
+                      <option value="both">📞+🔔 दोनों</option>
+                      <option value="ai_call">📞 AI कॉल</option>
+                      <option value="alarm">🔔 हाई अलार्म</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 cursor-pointer text-[11px] font-bold text-ink">
+                  <input
+                    type="checkbox"
+                    checked={medAlarmEnabled}
+                    onChange={(e) => setMedAlarmEnabled(e.target.checked)}
+                    className="rounded text-gold"
+                  />
+                  <span>इस दवाई के समय पर रिंग अलार्म / AI कॉल चालू रखें</span>
+                </label>
+
                 <AttachmentPicker
-                  label="📄 डॉक्टर का पर्चा / दवाई बॉक्स फ़ोटो (कैमरा / गैलरी / PDF)"
+                  label="📄 डिस्चार्ज पर्चा / दवाई फोटो (कैमरा / गैलरी / PDF)"
                   attachment={medAttachment}
                   onChange={setMedAttachment}
                   onPreview={onPreviewAttachment}
@@ -435,7 +923,7 @@ export function MemberHealthPanels({
                     type="submit"
                     className="flex-1 py-2 rounded-xl bg-gold text-navy font-bold hover:bg-gold-light cursor-pointer"
                   >
-                    सुरक्षित करें
+                    दवाई व अलार्म सेव करें
                   </button>
                 </div>
               </form>
@@ -446,7 +934,7 @@ export function MemberHealthPanels({
     );
   }
 
-  // ROUTINE / LATEST TESTS MODE
+  // ROUTINE TESTS & DISEASE REPORTS MODE
   return (
     <div className="space-y-3">
       <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-3">
@@ -454,10 +942,10 @@ export function MemberHealthPanels({
           <div>
             <h3 className="text-xs sm:text-sm font-bold text-ink flex items-center gap-1.5">
               <TestTube2 size={16} className="text-blue-600" />
-              <span>ताज़ा व नियमित जाँच रिपोर्ट्स — OPD / बिना भर्ती ({visibleTests.length})</span>
+              <span>बीमारी रिपोर्ट्स व ताज़ा जाँच — OPD / बिना भर्ती ({visibleTests.length})</span>
             </h3>
             <p className="text-[11px] text-ink-muted">
-              अस्पताल में भर्ती हुए बिना कराए गए शुगर, थायरॉयड, CBC, ECG व रूटीन टेस्ट की तारीखवार रिपोर्ट, बिल व भुगतानकर्ता
+              किसी भी बीमारी की डॉक्टर रिपोर्ट, प्रिस्क्रिप्शन, शुगर, थायरॉयड, X-Ray व ब्लड टेस्ट की फ़ोटो/PDF यहाँ सुरक्षित रखें
             </p>
           </div>
           <button
@@ -465,13 +953,13 @@ export function MemberHealthPanels({
             onClick={openAddRoutineTest}
             className="px-3 py-1.5 bg-gold text-navy text-xs font-bold rounded-xl flex items-center gap-1 hover:bg-gold-light cursor-pointer shadow-xs"
           >
-            <Plus size={14} /> नई जाँच / टेस्ट जोड़ें
+            <Plus size={14} /> बीमारी / जाँच रिपोर्ट जोड़ें
           </button>
         </div>
 
         {visibleTests.length === 0 ? (
           <div className="text-center py-8 text-xs text-ink-muted bg-paper-dim/20 rounded-xl border border-dashed border-paper-dim">
-            कोई रूटीन टेस्ट या ताज़ा रिपोर्ट दर्ज नहीं है। ऊपर दिए बटन से जाँच व उसकी रिपोर्ट सेव करें।
+            कोई बीमारी या जाँच रिपोर्ट दर्ज नहीं है। ऊपर दिए बटन से रिपोर्ट की फ़ोटो/PDF सेव करें।
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -486,16 +974,21 @@ export function MemberHealthPanels({
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-navy/10 text-ink flex items-center gap-1">
                         <User size={10} /> {t.memberName}
                       </span>
+                      {t.diseaseName && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-coral/10 text-coral">
+                          🩺 बीमारी: {t.diseaseName}
+                        </span>
+                      )}
                       <span className="text-[10px] font-mono text-ink-muted flex items-center gap-1">
                         <Calendar size={10} /> {t.date}
                       </span>
                       <span
                         className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                           t.statusFlag === 'normal'
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            ? 'bg-emerald-500/15 text-emerald-700'
                             : t.statusFlag === 'borderline'
-                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                            : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                            ? 'bg-amber-500/15 text-amber-700'
+                            : 'bg-rose-500/15 text-rose-700'
                         }`}
                       >
                         {t.statusFlag === 'normal'
@@ -507,10 +1000,10 @@ export function MemberHealthPanels({
                     </div>
                     <h4 className="text-sm font-bold text-ink mt-1">{t.testName}</h4>
                     <p className="text-xs text-ink">
-                      परिणाम: <strong className="font-mono text-blue-700 dark:text-blue-300">{t.resultValue}</strong>
+                      परिणाम: <strong className="font-mono text-blue-700">{t.resultValue}</strong>
                       {t.normalRange && <span className="text-[11px] text-ink-muted"> (सामान्य: {t.normalRange})</span>}
                     </p>
-                    {t.labName && <p className="text-[11px] text-ink-muted">लैब: {t.labName}</p>}
+                    {t.labName && <p className="text-[11px] text-ink-muted">लैब/अस्पताल: {t.labName}</p>}
                   </div>
 
                   <div className="text-right space-y-1">
@@ -524,7 +1017,7 @@ export function MemberHealthPanels({
                           <button
                             type="button"
                             onClick={() => onSettleRoutineTest(t.id)}
-                            className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 hover:bg-amber-500/30 cursor-pointer"
+                            className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-700 hover:bg-amber-500/30 cursor-pointer"
                           >
                             ⏳ बकाया — क्लियर करें ✓
                           </button>
@@ -538,24 +1031,39 @@ export function MemberHealthPanels({
                   </div>
                 </div>
 
-                {/* Attached Files + Delete */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-paper-dim/50">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     {t.reportAttachment && (
                       <button
                         type="button"
                         onClick={() => onPreviewAttachment(t.reportAttachment!)}
-                        className="px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer hover:bg-blue-500/20"
+                        className="px-2 py-1 rounded-lg bg-blue-500/10 text-blue-700 text-[10px] font-bold flex items-center gap-1.5 cursor-pointer hover:bg-blue-500/20 border border-blue-500/20"
                       >
-                        <Eye size={12} /> जांच रिपोर्ट देखें
+                        {(t.reportAttachment.inlinePreview || t.reportAttachment.remoteUrl) &&
+                          t.reportAttachment.mimeType !== 'application/pdf' && (
+                            <img
+                              src={t.reportAttachment.inlinePreview || t.reportAttachment.remoteUrl}
+                              alt="Report"
+                              className="w-6 h-6 rounded object-cover"
+                            />
+                          )}
+                        <Eye size={12} /> बीमारी रिपोर्ट देखें
                       </button>
                     )}
                     {t.billAttachment && (
                       <button
                         type="button"
                         onClick={() => onPreviewAttachment(t.billAttachment!)}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer hover:bg-emerald-500/20"
+                        className="px-2 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 text-[10px] font-bold flex items-center gap-1.5 cursor-pointer hover:bg-emerald-500/20 border border-emerald-500/20"
                       >
+                        {(t.billAttachment.inlinePreview || t.billAttachment.remoteUrl) &&
+                          t.billAttachment.mimeType !== 'application/pdf' && (
+                            <img
+                              src={t.billAttachment.inlinePreview || t.billAttachment.remoteUrl}
+                              alt="Bill"
+                              className="w-6 h-6 rounded object-cover"
+                            />
+                          )}
                         <Eye size={12} /> बिल रसीद देखें
                       </button>
                     )}
@@ -578,12 +1086,12 @@ export function MemberHealthPanels({
         )}
       </div>
 
-      {/* Add Routine Test Modal */}
+      {/* Add Disease / Routine Test Report Modal */}
       {isTestModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
           <div className="w-full max-w-md bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-3 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-ink">🧪 ताज़ा जाँच / रूटीन टेस्ट जोड़ें</h3>
+              <h3 className="text-sm font-bold text-ink">🧪 बीमारी व ताज़ा जाँच रिपोर्ट जोड़ें</h3>
               <button type="button" onClick={() => setIsTestModalOpen(false)} className="text-ink-muted hover:text-ink cursor-pointer">
                 <X size={16} />
               </button>
@@ -604,7 +1112,7 @@ export function MemberHealthPanels({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-ink-muted font-bold mb-1">जाँच दिनांक</label>
+                  <label className="block text-ink-muted font-bold mb-1">रिपोर्ट दिनांक</label>
                   <input
                     type="date"
                     required
@@ -615,21 +1123,33 @@ export function MemberHealthPanels({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-ink-muted font-bold mb-1">जाँच का नाम</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="उदा. HbA1c, Thyroid TSH, Complete Blood Count, KFT"
-                  value={testName}
-                  onChange={(e) => setTestName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">बीमारी / समस्या का नाम</label>
+                  <input
+                    type="text"
+                    placeholder="उदा. शुगर / थायरॉयड / घुटने दर्द / डेंगू"
+                    value={testDiseaseName}
+                    onChange={(e) => setTestDiseaseName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">रिपोर्ट / जाँच का नाम</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="उदा. HbA1c / डॉक्टर पर्चा / X-Ray"
+                    value={testName}
+                    onChange={(e) => setTestName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="block text-ink-muted font-bold mb-1">मुख्य वैल्यू / रिजल्ट</label>
+                  <label className="block text-ink-muted font-bold mb-1">मुख्य रिजल्ट</label>
                   <input
                     type="text"
                     placeholder="उदा. 6.4%"
@@ -664,7 +1184,7 @@ export function MemberHealthPanels({
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-ink-muted font-bold mb-1">लैब / पैथोलॉजी का नाम</label>
+                  <label className="block text-ink-muted font-bold mb-1">लैब / डॉक्टर / क्लिनिक</label>
                   <input
                     type="text"
                     placeholder="उदा. डॉ. लाल पैथलैब्स"
@@ -686,7 +1206,6 @@ export function MemberHealthPanels({
                 </div>
               </div>
 
-              {/* Paid By */}
               {Number(testAmount || 0) > 0 && (
                 <div className="p-2.5 rounded-xl bg-paper-dim/20 border border-paper-dim space-y-2">
                   <div className="grid grid-cols-2 gap-2">
@@ -730,7 +1249,7 @@ export function MemberHealthPanels({
               )}
 
               <AttachmentPicker
-                label="🔬 जांच रिपोर्ट अपलोड करें (कैमरा / गैलरी / PDF)"
+                label="🔬 बीमारी / जांच रिपोर्ट अपलोड करें (कैमरा / गैलरी / PDF)"
                 attachment={testReportAtt}
                 onChange={setTestReportAtt}
                 onPreview={onPreviewAttachment}
@@ -755,7 +1274,7 @@ export function MemberHealthPanels({
                   type="submit"
                   className="flex-1 py-2 rounded-xl bg-gold text-navy font-bold hover:bg-gold-light cursor-pointer"
                 >
-                  जाँच सुरक्षित करें
+                  रिपोर्ट सुरक्षित करें
                 </button>
               </div>
             </form>

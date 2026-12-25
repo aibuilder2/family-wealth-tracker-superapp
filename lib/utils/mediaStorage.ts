@@ -104,7 +104,42 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-function compressImageDataUrl(rawDataUrl: string, maxDim = 1280, quality = 0.78): Promise<string> {
+function fileViaObjectUrlToJpegDataUrl(file: File, maxDim = 1280, quality = 0.8): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const objUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      let { width, height } = img;
+      if (width > maxDim || height > maxDim) {
+        if (width > height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      URL.revokeObjectURL(objUrl);
+      if (!ctx) {
+        reject(new Error('Canvas context unavailable'));
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      resolve(canvas.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      reject(new Error('ObjectURL decode failed'));
+    };
+    img.src = objUrl;
+  });
+}
+
+function compressImageDataUrl(rawDataUrl: string, maxDim = 1280, quality = 0.8): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
@@ -138,7 +173,6 @@ function createReadableInlinePreview(rawDataUrl: string): Promise<string | undef
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      // 420px JPEG at 0.65 (~20-35KB): readable bill receipt preview even if IndexedDB/cloud unavailable
       const maxDim = 420;
       let { width, height } = img;
       if (width > maxDim || height > maxDim) {
@@ -196,7 +230,7 @@ async function uploadMediaDataUrlToCloud(
     formData.append('folder', 'family-wealth-medical');
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 9000);
+    const timer = setTimeout(() => controller.abort(), 12000);
     const res = await fetch('/api/upload', {
       method: 'POST',
       body: formData,
@@ -215,19 +249,22 @@ async function uploadMediaDataUrlToCloud(
   return undefined;
 }
 
-export async function processAndStoreMedicalFile(file: File): Promise<StoredMediaAttachment> {
+export async function processDataUrlAndStore(opts: {
+  dataUrl: string;
+  name?: string;
+  mimeType?: string;
+  size?: number;
+}): Promise<StoredMediaAttachment> {
   const id = `medf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const storageKey = `fwa-att-${id}`;
-  const lowerName = (file.name || '').toLowerCase();
-  const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
-  const isImage =
-    !isPdf &&
-    (file.type.startsWith('image/') ||
-      /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(lowerName) ||
-      file.type === '' ||
-      file.type === 'application/octet-stream');
+  const lowerName = (opts.name || '').toLowerCase();
+  const isPdf =
+    opts.mimeType === 'application/pdf' ||
+    lowerName.endsWith('.pdf') ||
+    opts.dataUrl.startsWith('data:application/pdf');
+  const isImage = !isPdf;
 
-  let finalDataUrl = await readFileAsDataUrl(file);
+  let finalDataUrl = opts.dataUrl;
   let inlinePreview: string | undefined;
 
   if (isImage) {
@@ -245,7 +282,7 @@ export async function processAndStoreMedicalFile(file: File): Promise<StoredMedi
   try {
     await putBlobInDB(storageKey, finalDataUrl);
     storedInDb = true;
-  } catch (e) {
+  } catch {
     storedInDb = false;
   }
 
@@ -254,19 +291,41 @@ export async function processAndStoreMedicalFile(file: File): Promise<StoredMedi
   }
 
   const safeFileName =
-    file.name || (isPdf ? 'medical-report.pdf' : `medical-bill-${Date.now()}.jpg`);
+    opts.name || (isPdf ? `medical-report-${Date.now()}.pdf` : `medical-bill-${Date.now()}.jpg`);
 
-  // Mirror to Cloudinary so image/PDF also opens on APK/PWA seamlessly across devices
   const remoteUrl = await uploadMediaDataUrlToCloud(finalDataUrl, safeFileName);
 
   return {
     id,
     name: safeFileName,
-    mimeType: isPdf ? 'application/pdf' : (isImage ? 'image/jpeg' : (file.type || 'image/jpeg')),
-    size: file.size || finalDataUrl.length,
+    mimeType: isPdf ? 'application/pdf' : 'image/jpeg',
+    size: opts.size || finalDataUrl.length,
     storageKey,
     inlinePreview,
     remoteUrl,
     uploadedAt: new Date().toISOString(),
   };
+}
+
+export async function processAndStoreMedicalFile(file: File): Promise<StoredMediaAttachment> {
+  const lowerName = (file.name || '').toLowerCase();
+  const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
+
+  let rawDataUrl = '';
+  try {
+    rawDataUrl = await readFileAsDataUrl(file);
+  } catch (readErr) {
+    if (!isPdf) {
+      rawDataUrl = await fileViaObjectUrlToJpegDataUrl(file, 1280, 0.8);
+    } else {
+      throw readErr;
+    }
+  }
+
+  return processDataUrlAndStore({
+    dataUrl: rawDataUrl,
+    name: file.name,
+    mimeType: file.type,
+    size: file.size,
+  });
 }

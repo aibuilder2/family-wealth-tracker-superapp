@@ -1,13 +1,18 @@
 package in.familywealth.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -18,6 +23,8 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Message;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -31,18 +38,22 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.database.Cursor;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -51,14 +62,19 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String TARGET_URL = "https://family-wealth-tracker-tawny.vercel.app/home";
     private static final String KEY_CAMERA_URI = "fwa_pending_camera_uri";
+    private static final String KEY_NATIVE_PICK_TAG = "fwa_pending_native_pick_tag";
 
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
     private ValueCallback<Uri[]> uploadMessage;
     private Uri cameraImageUri;
+    private String pendingNativeRequestTag;
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
     private boolean retriedOfflineCache = false;
+
+    private final ActivityResultLauncher<String> notificationPermLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), ignored -> {});
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -90,11 +106,50 @@ public class MainActivity extends AppCompatActivity {
                 uploadMessage = null;
             });
 
+    private final ActivityResultLauncher<Intent> nativeMediaLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                String tag = pendingNativeRequestTag;
+                if (tag == null) {
+                    tag = getPreferences(Context.MODE_PRIVATE).getString(KEY_NATIVE_PICK_TAG, "");
+                }
+                Uri pickedUri = null;
+                if (result.getResultCode() == Activity.RESULT_OK) {
+                    Intent data = result.getData();
+                    if (data != null && data.getData() != null) {
+                        pickedUri = data.getData();
+                    } else {
+                        if (cameraImageUri == null) {
+                            String saved = getPreferences(Context.MODE_PRIVATE).getString(KEY_CAMERA_URI, null);
+                            if (saved != null) cameraImageUri = Uri.parse(saved);
+                        }
+                        pickedUri = cameraImageUri;
+                    }
+                }
+                getPreferences(Context.MODE_PRIVATE).edit()
+                        .remove(KEY_CAMERA_URI)
+                        .remove(KEY_NATIVE_PICK_TAG)
+                        .apply();
+                cameraImageUri = null;
+                pendingNativeRequestTag = null;
+
+                if (pickedUri == null || tag == null || tag.isEmpty()) {
+                    dispatchNativePickError(tag, "cancelled");
+                    return;
+                }
+
+                final Uri finalUri = pickedUri;
+                final String finalTag = tag;
+                new Thread(() -> processPickedUriForJs(finalTag, finalUri)).start();
+            });
+
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         if (cameraImageUri != null) {
             outState.putString(KEY_CAMERA_URI, cameraImageUri.toString());
+        }
+        if (pendingNativeRequestTag != null) {
+            outState.putString(KEY_NATIVE_PICK_TAG, pendingNativeRequestTag);
         }
     }
 
@@ -103,9 +158,8 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) {
             String savedUri = savedInstanceState.getString(KEY_CAMERA_URI);
-            if (savedUri != null) {
-                cameraImageUri = Uri.parse(savedUri);
-            }
+            if (savedUri != null) cameraImageUri = Uri.parse(savedUri);
+            pendingNativeRequestTag = savedInstanceState.getString(KEY_NATIVE_PICK_TAG);
         }
         setContentView(R.layout.activity_main);
 
@@ -115,11 +169,9 @@ public class MainActivity extends AppCompatActivity {
         initWebView();
 
         swipeRefresh.setColorSchemeResources(R.color.primary);
-        // Disable pull-to-refresh gesture so scrolling inside WebView modals never triggers unexpected page reload
         swipeRefresh.setEnabled(false);
         swipeRefresh.setOnRefreshListener(() -> swipeRefresh.setRefreshing(false));
 
-        // Handle hardware back press cleanly inside WebView
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -132,8 +184,159 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        webView.loadUrl(TARGET_URL);
+        String openRoute = getIntent() != null ? getIntent().getStringExtra("open_route") : null;
+        if (openRoute != null && openRoute.startsWith("/")) {
+            webView.loadUrl("https://family-wealth-tracker-tawny.vercel.app" + openRoute);
+        } else {
+            webView.loadUrl(TARGET_URL);
+        }
         registerNetworkObserver();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && webView != null) {
+            String openRoute = intent.getStringExtra("open_route");
+            if (openRoute != null && openRoute.startsWith("/")) {
+                webView.loadUrl("https://family-wealth-tracker-tawny.vercel.app" + openRoute);
+            }
+        }
+    }
+
+    private void processPickedUriForJs(String tag, Uri uri) {
+        try {
+            String mimeType = getContentResolver().getType(uri);
+            String fileName = queryFileName(uri);
+            if (mimeType == null || mimeType.isEmpty()) {
+                mimeType = (fileName != null && fileName.toLowerCase(Locale.US).endsWith(".pdf"))
+                        ? "application/pdf"
+                        : "image/jpeg";
+            }
+            if (fileName == null || fileName.isEmpty()) {
+                fileName = "application/pdf".equals(mimeType)
+                        ? ("medical-report-" + System.currentTimeMillis() + ".pdf")
+                        : ("medical-bill-" + System.currentTimeMillis() + ".jpg");
+            }
+
+            String dataUrl;
+            int byteSize;
+
+            if ("application/pdf".equalsIgnoreCase(mimeType) || fileName.toLowerCase(Locale.US).endsWith(".pdf")) {
+                byte[] pdfBytes = readAllBytesLimited(uri, 7 * 1024 * 1024);
+                if (pdfBytes == null || pdfBytes.length == 0) {
+                    dispatchNativePickError(tag, "PDF फ़ाइल बहुत बड़ी (>7MB) या पढ़ने में असफल रही");
+                    return;
+                }
+                byteSize = pdfBytes.length;
+                dataUrl = "data:application/pdf;base64," + Base64.encodeToString(pdfBytes, Base64.NO_WRAP);
+                mimeType = "application/pdf";
+            } else {
+                byte[] rawBytes = readAllBytesLimited(uri, 20 * 1024 * 1024);
+                if (rawBytes == null || rawBytes.length == 0) {
+                    dispatchNativePickError(tag, "फ़ोटो फ़ाइल खाली या पढ़ने में असफल रही");
+                    return;
+                }
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, bounds);
+
+                int sampleSize = 1;
+                int maxDim = 1280;
+                while ((bounds.outWidth / sampleSize) > maxDim * 2 || (bounds.outHeight / sampleSize) > maxDim * 2) {
+                    sampleSize *= 2;
+                }
+
+                BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                decodeOpts.inSampleSize = sampleSize;
+                Bitmap bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, decodeOpts);
+                if (bmp == null) {
+                    dispatchNativePickError(tag, "इमेज डिकोड नहीं हो सकी");
+                    return;
+                }
+
+                int w = bmp.getWidth();
+                int h = bmp.getHeight();
+                if (w > maxDim || h > maxDim) {
+                    float scale = Math.min((float) maxDim / w, (float) maxDim / h);
+                    Bitmap scaled = Bitmap.createScaledBitmap(bmp, Math.round(w * scale), Math.round(h * scale), true);
+                    if (scaled != bmp) bmp.recycle();
+                    bmp = scaled;
+                }
+
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                bmp.compress(Bitmap.CompressFormat.JPEG, 82, baos);
+                bmp.recycle();
+                byte[] jpegBytes = baos.toByteArray();
+                byteSize = jpegBytes.length;
+                dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
+                mimeType = "image/jpeg";
+                if (!fileName.toLowerCase(Locale.US).endsWith(".jpg") && !fileName.toLowerCase(Locale.US).endsWith(".jpeg")) {
+                    fileName = fileName + ".jpg";
+                }
+            }
+
+            JSONObject payload = new JSONObject();
+            payload.put("tag", tag);
+            payload.put("ok", true);
+            payload.put("name", fileName);
+            payload.put("mimeType", mimeType);
+            payload.put("size", byteSize);
+            payload.put("dataUrl", dataUrl);
+
+            final String jsCall = "window.__onAndroidNativeMedia && window.__onAndroidNativeMedia(" + JSONObject.quote(payload.toString()) + ");";
+            runOnUiThread(() -> webView.evaluateJavascript(jsCall, null));
+        } catch (Exception ex) {
+            dispatchNativePickError(tag, ex.getMessage() != null ? ex.getMessage() : "File read failed");
+        }
+    }
+
+    private void dispatchNativePickError(String tag, String errorMsg) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("tag", tag != null ? tag : "");
+            payload.put("ok", false);
+            payload.put("error", errorMsg != null ? errorMsg : "error");
+            final String jsCall = "window.__onAndroidNativeMedia && window.__onAndroidNativeMedia(" + JSONObject.quote(payload.toString()) + ");";
+            runOnUiThread(() -> {
+                if (webView != null) webView.evaluateJavascript(jsCall, null);
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private String queryFileName(Uri uri) {
+        try {
+            if ("content".equals(uri.getScheme())) {
+                try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+                    if (cursor != null && cursor.moveToFirst()) {
+                        int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (idx >= 0) return cursor.getString(idx);
+                    }
+                }
+            }
+            String path = uri.getLastPathSegment();
+            if (path != null && !path.isEmpty()) return path;
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private byte[] readAllBytesLimited(Uri uri, int maxBytes) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) return null;
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] data = new byte[16384];
+            int nRead;
+            int total = 0;
+            while ((nRead = is.read(data, 0, data.length)) != -1) {
+                total += nRead;
+                if (total > maxBytes) return null;
+                buffer.write(data, 0, nRead);
+            }
+            return buffer.toByteArray();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private boolean isNetworkAvailable() {
@@ -193,7 +396,6 @@ public class MainActivity extends AppCompatActivity {
             cookieManager.setAcceptThirdPartyCookies(webView, true);
         }
 
-        // Hardware acceleration for smooth 60fps UI
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
         WebSettings settings = webView.getSettings();
@@ -330,7 +532,7 @@ public class MainActivity extends AppCompatActivity {
                 pSettings.setJavaScriptEnabled(true);
                 pSettings.setDomStorageEnabled(true);
                 pSettings.setAllowFileAccess(false);
-                pSettings.setAllowContentAccess(false);
+                pSettings.setAllowContentAccess(true);
                 String rawUa = pSettings.getUserAgentString();
                 pSettings.setUserAgentString(rawUa != null ? rawUa.replace("; wv)", ")").replace("; wv", "") : "Mozilla/5.0");
                 CookieManager.getInstance().setAcceptThirdPartyCookies(popupWebView, true);
@@ -414,9 +616,7 @@ public class MainActivity extends AppCompatActivity {
                     try {
                         fileChooserLauncher.launch(takePictureIntent);
                         return true;
-                    } catch (Exception ignored) {
-                        // Fall through to chooser if direct camera launch fails
-                    }
+                    } catch (Exception ignored) {}
                 }
 
                 Intent[] intentArray = (photoFile != null) ? new Intent[]{takePictureIntent} : new Intent[0];
@@ -452,10 +652,107 @@ public class MainActivity extends AppCompatActivity {
                 obj.put("versionCode", verCode);
                 obj.put("packageName", getPackageName());
                 obj.put("installerPackage", installer != null ? installer : "");
+                obj.put("hasNativeMedia", true);
+                obj.put("hasMedicineAlarm", true);
                 return obj.toString();
             } catch (Exception e) {
                 return "{\"versionName\":\"1.0\",\"versionCode\":1,\"packageName\":\"" + getPackageName() + "\",\"installerPackage\":\"\"}";
             }
+        }
+
+        @JavascriptInterface
+        public void openNativeMediaPicker(String requestTag, String mode) {
+            runOnUiThread(() -> {
+                pendingNativeRequestTag = requestTag;
+                getPreferences(Context.MODE_PRIVATE).edit().putString(KEY_NATIVE_PICK_TAG, requestTag).apply();
+                if ("camera".equals(mode)) {
+                    Intent takePictureIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                    try {
+                        File photoFile = createImageFile();
+                        cameraImageUri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", photoFile);
+                        getPreferences(Context.MODE_PRIVATE).edit().putString(KEY_CAMERA_URI, cameraImageUri.toString()).apply();
+                        takePictureIntent.putExtra(MediaStore.EXTRA_OUTPUT, cameraImageUri);
+                        takePictureIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        nativeMediaLauncher.launch(takePictureIntent);
+                    } catch (Exception ex) {
+                        dispatchNativePickError(requestTag, "कैमरा खोलने में त्रुटि");
+                    }
+                } else if ("pdf".equals(mode)) {
+                    Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                    pick.addCategory(Intent.CATEGORY_OPENABLE);
+                    pick.setType("*/*");
+                    pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "image/*"});
+                    nativeMediaLauncher.launch(Intent.createChooser(pick, "PDF रिपोर्ट या फ़ोटो चुनें"));
+                } else {
+                    Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                    pick.addCategory(Intent.CATEGORY_OPENABLE);
+                    pick.setType("image/*");
+                    nativeMediaLauncher.launch(Intent.createChooser(pick, "गैलरी से बिल/रिपोर्ट चुनें"));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void scheduleMedicineAlarm(int alarmId, long triggerAtMillis, String title, String hindiSpeechText, boolean isCallMode) {
+            runOnUiThread(() -> {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS)
+                                != PackageManager.PERMISSION_GRANTED) {
+                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+                        }
+                    }
+                    AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                    if (am == null) return;
+                    Intent intent = new Intent(MainActivity.this, MedicineAlarmReceiver.class);
+                    intent.putExtra(MedicineAlarmReceiver.EXTRA_ALARM_ID, alarmId);
+                    intent.putExtra(MedicineAlarmReceiver.EXTRA_TITLE, title);
+                    intent.putExtra(MedicineAlarmReceiver.EXTRA_SPEECH, hindiSpeechText);
+                    intent.putExtra(MedicineAlarmReceiver.EXTRA_IS_CALL, isCallMode);
+                    PendingIntent pi = PendingIntent.getBroadcast(
+                            MainActivity.this,
+                            alarmId,
+                            intent,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                    );
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
+                            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi);
+                        } else {
+                            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi);
+                        }
+                    } else {
+                        am.setExact(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi);
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public void cancelMedicineAlarm(int alarmId) {
+            try {
+                AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                if (am == null) return;
+                Intent intent = new Intent(MainActivity.this, MedicineAlarmReceiver.class);
+                PendingIntent pi = PendingIntent.getBroadcast(
+                        MainActivity.this,
+                        alarmId,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                );
+                am.cancel(pi);
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void speakHindi(String text) {
+            if (text == null || text.trim().isEmpty()) return;
+            MedicineAlarmReceiver.speakTextHindi(getApplicationContext(), text);
+        }
+
+        @JavascriptInterface
+        public void stopMedicineSound() {
+            MedicineAlarmReceiver.stopSoundAndTts();
         }
 
         @JavascriptInterface
