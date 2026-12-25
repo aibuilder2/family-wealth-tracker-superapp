@@ -1,9 +1,10 @@
 'use client';
 
 /**
- * Full Offline Backup & Restore Utility
- * Exports and restores ALL app data (transactions, milk, staff, hospital bills/reports,
- * loans, vault docs, family members, settings) including IndexedDB photos/PDFs.
+ * Full Offline Backup, Safe Cloud Merge & Restore Utility
+ * Exports, safely merges (non-destructive), and restores ALL app data
+ * (transactions, milk, staff, hospital bills/reports, loans, vault docs, family members, settings)
+ * including IndexedDB photos/PDFs.
  */
 
 const MEDIA_DB_NAME = 'fwa_medical_media_db';
@@ -105,6 +106,188 @@ async function restoreAllMediaEntries(mediaData: Record<string, string>): Promis
   }
 }
 
+function mergeById<T extends Record<string, any>>(localArr: T[], cloudArr: T[]): T[] {
+  const map = new Map<string, T>();
+  // Seed with cloud items first
+  for (const item of cloudArr) {
+    if (item && typeof item === 'object' && item.id !== undefined) {
+      map.set(String(item.id), item);
+    }
+  }
+  // Overlay local items while preserving attachments from either side
+  for (const item of localArr) {
+    if (!item || typeof item !== 'object' || item.id === undefined) continue;
+    const key = String(item.id);
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, item);
+    } else {
+      map.set(key, {
+        ...prev,
+        ...item,
+        billAttachment: item.billAttachment || prev.billAttachment,
+        reportAttachment: item.reportAttachment || prev.reportAttachment,
+        attachment: item.attachment || prev.attachment,
+        prescriptionAttachment: item.prescriptionAttachment || prev.prescriptionAttachment,
+        receiptAttachment: item.receiptAttachment || prev.receiptAttachment,
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+function mergeHospitalEpisodes(localEps: any[], cloudEps: any[]): any[] {
+  const map = new Map<string, any>();
+  for (const ep of cloudEps) {
+    if (ep && ep.id) map.set(String(ep.id), ep);
+  }
+  for (const localEp of localEps) {
+    if (!localEp || !localEp.id) continue;
+    const key = String(localEp.id);
+    const cloudEp = map.get(key);
+    if (!cloudEp) {
+      map.set(key, localEp);
+    } else {
+      map.set(key, {
+        ...cloudEp,
+        ...localEp,
+        packageAmount: localEp.packageAmount ?? cloudEp.packageAmount,
+        billingMode: localEp.billingMode || cloudEp.billingMode,
+        insuranceClaimedAmount: Math.max(
+          Number(localEp.insuranceClaimedAmount || 0),
+          Number(cloudEp.insuranceClaimedAmount || 0)
+        ),
+        bills: mergeById(
+          Array.isArray(localEp.bills) ? localEp.bills : [],
+          Array.isArray(cloudEp.bills) ? cloudEp.bills : []
+        ),
+        reports: mergeById(
+          Array.isArray(localEp.reports) ? localEp.reports : [],
+          Array.isArray(cloudEp.reports) ? cloudEp.reports : []
+        ),
+        advances: mergeById(
+          Array.isArray(localEp.advances) ? localEp.advances : [],
+          Array.isArray(cloudEp.advances) ? cloudEp.advances : []
+        ),
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+function deepMergeObjects(localObj: Record<string, any>, cloudObj: Record<string, any>): Record<string, any> {
+  const result: Record<string, any> = { ...cloudObj };
+  for (const [k, v] of Object.entries(localObj)) {
+    const prev = result[k];
+    if (Array.isArray(v) && Array.isArray(prev)) {
+      if (v.some((x) => x && typeof x === 'object' && x.id) || prev.some((x) => x && typeof x === 'object' && x.id)) {
+        result[k] = mergeById(v, prev);
+      } else {
+        result[k] = v.length >= prev.length ? v : prev;
+      }
+    } else if (v && typeof v === 'object' && !Array.isArray(v) && prev && typeof prev === 'object' && !Array.isArray(prev)) {
+      result[k] = deepMergeObjects(v, prev);
+    } else if (v !== undefined) {
+      result[k] = v;
+    }
+  }
+  return result;
+}
+
+function mergeStorageValue(key: string, localRaw: string | null, cloudRaw: string): string {
+  if (!localRaw || localRaw === cloudRaw) return cloudRaw;
+
+  try {
+    const localParsed = JSON.parse(localRaw);
+    const cloudParsed = JSON.parse(cloudRaw);
+
+    if (Array.isArray(localParsed) && Array.isArray(cloudParsed)) {
+      if (key.includes('fwa_hospital_episodes')) {
+        return JSON.stringify(mergeHospitalEpisodes(localParsed, cloudParsed));
+      }
+      const hasIds =
+        localParsed.some((x) => x && typeof x === 'object' && x.id !== undefined) ||
+        cloudParsed.some((x) => x && typeof x === 'object' && x.id !== undefined);
+      if (hasIds) {
+        return JSON.stringify(mergeById(localParsed, cloudParsed));
+      }
+      // Deduplicated union for primitive arrays
+      const combined = Array.from(new Set([...localParsed, ...cloudParsed]));
+      return JSON.stringify(combined);
+    }
+
+    if (
+      localParsed &&
+      cloudParsed &&
+      typeof localParsed === 'object' &&
+      typeof cloudParsed === 'object' &&
+      !Array.isArray(localParsed) &&
+      !Array.isArray(cloudParsed)
+    ) {
+      return JSON.stringify(deepMergeObjects(localParsed, cloudParsed));
+    }
+  } catch {
+    // Non-JSON string: keep non-empty local preference
+    return localRaw || cloudRaw;
+  }
+
+  return localRaw;
+}
+
+/**
+ * Checks whether cloud snapshot actually contains any keys or items missing locally.
+ */
+export function cloudHasMissingData(
+  localLs: Record<string, string>,
+  cloudLs: Record<string, string>
+): boolean {
+  for (const [k, cloudVal] of Object.entries(cloudLs || {})) {
+    if (!k.startsWith('fwa_') || k === 'fwa_active_user' || k.startsWith('fwa_cloud_')) continue;
+    const localVal = localLs[k];
+    if (!localVal) {
+      if (cloudVal && cloudVal !== '[]' && cloudVal !== '{}' && cloudVal.length > 2) {
+        return true;
+      }
+      continue;
+    }
+    try {
+      const lParsed = JSON.parse(localVal);
+      const cParsed = JSON.parse(cloudVal);
+      if (Array.isArray(lParsed) && Array.isArray(cParsed)) {
+        const lIds = new Set(lParsed.map((x: any) => String(x?.id || JSON.stringify(x))));
+        if (cParsed.some((x: any) => !lIds.has(String(x?.id || JSON.stringify(x))))) {
+          return true;
+        }
+        // Check nested bills/reports/advances inside matching episodes
+        if (k.includes('fwa_hospital_episodes')) {
+          for (const cep of cParsed) {
+            const lep = lParsed.find((e: any) => e?.id === cep?.id);
+            if (!lep) return true;
+            const lbIds = new Set((lep.bills || []).map((b: any) => b.id));
+            if ((cep.bills || []).some((b: any) => !lbIds.has(b.id))) return true;
+            const lrIds = new Set((lep.reports || []).map((r: any) => r.id));
+            if ((cep.reports || []).some((r: any) => !lrIds.has(r.id))) return true;
+            const laIds = new Set((lep.advances || []).map((a: any) => a.id));
+            if ((cep.advances || []).some((a: any) => !laIds.has(a.id))) return true;
+          }
+        }
+      } else if (
+        lParsed &&
+        cParsed &&
+        typeof lParsed === 'object' &&
+        typeof cParsed === 'object'
+      ) {
+        for (const ck of Object.keys(cParsed)) {
+          if (!(ck in lParsed)) return true;
+        }
+      }
+    } catch {
+      // Ignore parse diffs on scalar strings
+    }
+  }
+  return false;
+}
+
 export async function createFullBackupPayload(includeMedia = true): Promise<FullAppBackupPayload> {
   const { rawGet } = getRawStorageAccess();
   const localStorageData: Record<string, string> = {};
@@ -131,6 +314,36 @@ export async function createFullBackupPayload(includeMedia = true): Promise<Full
     localStorageData,
     mediaData,
   };
+}
+
+/**
+ * Safe non-destructive merge: keeps all existing local entries AND adds/merges missing cloud records.
+ */
+export async function mergeBackupFromJson(
+  rawJson: string
+): Promise<{ keysMerged: number; mediaRestored: number }> {
+  const parsed = JSON.parse(rawJson.trim()) as FullAppBackupPayload;
+  if (!parsed || typeof parsed !== 'object' || !parsed.localStorageData) {
+    throw new Error('यह सही Family Wealth बैकअप फ़ाइल नहीं है।');
+  }
+
+  const { rawGet, rawSet } = getRawStorageAccess();
+  const entries = Object.entries(parsed.localStorageData);
+  let keysMerged = 0;
+
+  for (const [k, v] of entries) {
+    if (!k.startsWith('fwa_') || typeof v !== 'string') continue;
+    if (k === 'fwa_active_user' || k.startsWith('fwa_cloud_')) continue;
+    const existing = rawGet(k);
+    const merged = mergeStorageValue(k, existing, v);
+    if (merged !== existing) {
+      rawSet(k, merged);
+      keysMerged++;
+    }
+  }
+
+  const mediaRestored = await restoreAllMediaEntries(parsed.mediaData || {});
+  return { keysMerged, mediaRestored };
 }
 
 export async function restoreFullBackupFromJson(

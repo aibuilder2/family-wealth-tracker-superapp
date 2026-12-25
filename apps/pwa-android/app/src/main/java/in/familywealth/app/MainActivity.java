@@ -50,6 +50,7 @@ import java.util.Locale;
 public class MainActivity extends AppCompatActivity {
 
     private static final String TARGET_URL = "https://family-wealth-tracker-tawny.vercel.app/home";
+    private static final String KEY_CAMERA_URI = "fwa_pending_camera_uri";
 
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
@@ -67,17 +68,45 @@ public class MainActivity extends AppCompatActivity {
                     Intent data = result.getData();
                     if (data != null && data.getData() != null) {
                         results = new Uri[]{data.getData()};
-                    } else if (cameraImageUri != null) {
-                        results = new Uri[]{cameraImageUri};
+                    } else if (data != null && data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                        int count = data.getClipData().getItemCount();
+                        results = new Uri[count];
+                        for (int i = 0; i < count; i++) {
+                            results[i] = data.getClipData().getItemAt(i).getUri();
+                        }
+                    } else {
+                        if (cameraImageUri == null) {
+                            String saved = getPreferences(Context.MODE_PRIVATE).getString(KEY_CAMERA_URI, null);
+                            if (saved != null) cameraImageUri = Uri.parse(saved);
+                        }
+                        if (cameraImageUri != null) {
+                            results = new Uri[]{cameraImageUri};
+                        }
                     }
                 }
+                getPreferences(Context.MODE_PRIVATE).edit().remove(KEY_CAMERA_URI).apply();
+                cameraImageUri = null;
                 uploadMessage.onReceiveValue(results);
                 uploadMessage = null;
             });
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (cameraImageUri != null) {
+            outState.putString(KEY_CAMERA_URI, cameraImageUri.toString());
+        }
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            String savedUri = savedInstanceState.getString(KEY_CAMERA_URI);
+            if (savedUri != null) {
+                cameraImageUri = Uri.parse(savedUri);
+            }
+        }
         setContentView(R.layout.activity_main);
 
         swipeRefresh = findViewById(R.id.swipeRefresh);
@@ -175,7 +204,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         applyNetworkAwareCacheMode();
         settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
+        settings.setAllowContentAccess(true);
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setLoadWithOverviewMode(true);
@@ -372,11 +401,22 @@ public class MainActivity extends AppCompatActivity {
                     photoFile = createImageFile();
                     if (photoFile != null) {
                         cameraImageUri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", photoFile);
+                        getPreferences(Context.MODE_PRIVATE).edit().putString(KEY_CAMERA_URI, cameraImageUri.toString()).apply();
                         takePictureIntent.putExtra(MediaStore.EXTRA_OUTPUT, cameraImageUri);
                         takePictureIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     }
                 } catch (IOException ex) {
                     cameraImageUri = null;
+                }
+
+                boolean isCaptureDirect = fileChooserParams != null && fileChooserParams.isCaptureEnabled();
+                if (isCaptureDirect && photoFile != null && takePictureIntent.resolveActivity(getPackageManager()) != null) {
+                    try {
+                        fileChooserLauncher.launch(takePictureIntent);
+                        return true;
+                    } catch (Exception ignored) {
+                        // Fall through to chooser if direct camera launch fails
+                    }
                 }
 
                 Intent[] intentArray = (photoFile != null) ? new Intent[]{takePictureIntent} : new Intent[0];

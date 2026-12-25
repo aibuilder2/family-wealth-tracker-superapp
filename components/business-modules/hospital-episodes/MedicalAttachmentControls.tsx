@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useRef, useState, useEffect } from 'react';
-import { Camera, Image as ImageIcon, FileText, X, Eye, Download, Printer, Loader2 } from 'lucide-react';
+import { Camera, Image as ImageIcon, FileText, X, Eye, Download, Printer, Loader2, ExternalLink } from 'lucide-react';
 import {
   StoredMediaAttachment,
   processAndStoreMedicalFile,
@@ -45,13 +45,16 @@ export function AttachmentPicker({ label, attachment, onChange, onPreview }: Att
     onChange(undefined);
   };
 
+  const thumbSrc = attachment?.inlinePreview || attachment?.remoteUrl;
+  const isImg = attachment ? attachment.mimeType !== 'application/pdf' : false;
+
   return (
     <div className="p-2.5 rounded-xl bg-paper-dim/25 border border-paper-dim space-y-2">
       <div className="flex items-center justify-between">
         <span className="text-[11px] font-bold text-ink">{label}</span>
         {loading && (
           <span className="text-[10px] text-gold font-bold flex items-center gap-1">
-            <Loader2 size={11} className="animate-spin" /> सेव हो रहा है...
+            <Loader2 size={11} className="animate-spin" /> फ़ोटो सेव हो रही है...
           </span>
         )}
       </div>
@@ -68,7 +71,7 @@ export function AttachmentPicker({ label, attachment, onChange, onPreview }: Att
       <input
         ref={galleryRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
         onChange={handleFileSelected}
         className="hidden"
       />
@@ -82,23 +85,27 @@ export function AttachmentPicker({ label, attachment, onChange, onPreview }: Att
 
       {attachment ? (
         <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-paper border border-emerald-500/30">
-          <div className="flex items-center gap-2 min-w-0">
-            {attachment.inlinePreview && attachment.mimeType.startsWith('image/') ? (
+          <div
+            className="flex items-center gap-2 min-w-0 cursor-pointer flex-1"
+            onClick={() => onPreview && onPreview(attachment)}
+          >
+            {thumbSrc && isImg ? (
               <img
-                src={attachment.inlinePreview}
+                src={thumbSrc}
                 alt={attachment.name}
-                className="w-9 h-9 rounded-md object-cover border border-paper-dim shrink-0"
+                className="w-11 h-11 rounded-md object-cover border border-paper-dim shrink-0"
               />
             ) : (
-              <div className="w-9 h-9 rounded-md bg-rose-500/15 text-rose-600 flex items-center justify-center shrink-0">
-                <FileText size={16} />
+              <div className="w-11 h-11 rounded-md bg-rose-500/15 text-rose-600 flex items-center justify-center shrink-0">
+                <FileText size={18} />
               </div>
             )}
             <div className="min-w-0">
               <p className="text-[11px] font-bold text-ink truncate">{attachment.name}</p>
               <p className="text-[9px] text-emerald-600 font-semibold">
-                {attachment.mimeType === 'application/pdf' ? 'PDF डॉक्यूमेंट' : 'फ़ोटो'} •{' '}
-                {(attachment.size / 1024).toFixed(0)} KB ✓
+                {attachment.mimeType === 'application/pdf' ? 'PDF डॉक्यूमेंट' : 'फ़ोटो सेव ✓'} •{' '}
+                {(attachment.size / 1024).toFixed(0)} KB
+                {attachment.remoteUrl ? ' • ☁️ क्लाउड सिंक' : ''}
               </p>
             </div>
           </div>
@@ -174,10 +181,14 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
       return;
     }
     let active = true;
-    setLoading(true);
+    // Immediately display inlinePreview/remoteUrl if available while IndexedDB resolves
+    const immediate = attachment.remoteUrl || attachment.inlinePreview || null;
+    if (immediate) setDataUrl(immediate);
+    setLoading(!immediate);
+
     getAttachmentDataUrl(attachment)
       .then((res) => {
-        if (active) setDataUrl(res);
+        if (active && res) setDataUrl(res);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -192,20 +203,25 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
   const isPdf = attachment.mimeType === 'application/pdf';
 
   const handleDownload = () => {
-    if (!dataUrl) return;
+    const src = dataUrl || attachment.remoteUrl || attachment.inlinePreview;
+    if (!src) return;
     const link = document.createElement('a');
-    link.href = dataUrl;
+    link.href = src;
+    link.target = '_blank';
     link.download = attachment.name || (isPdf ? 'report.pdf' : 'bill.jpg');
+    document.body.appendChild(link);
     link.click();
+    document.body.removeChild(link);
   };
 
   const handlePrintAsPdf = () => {
-    if (!dataUrl) return;
+    const src = dataUrl || attachment.remoteUrl || attachment.inlinePreview;
+    if (!src) return;
     const win = window.open('', '_blank');
     if (!win) return;
     if (isPdf) {
       win.document.write(
-        `<iframe src="${dataUrl}" style="border:0;width:100%;height:100vh;"></iframe>`
+        `<iframe src="${src}" style="border:0;width:100%;height:100vh;"></iframe>`
       );
     } else {
       win.document.write(`
@@ -213,7 +229,7 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
           <head><title>${attachment.name}</title></head>
           <body style="margin:0;display:flex;flex-direction:column;align-items:center;padding:20px;font-family:sans-serif;">
             <div style="margin-bottom:12px;font-size:13px;color:#333;"><strong>${attachment.name}</strong></div>
-            <img src="${dataUrl}" style="max-width:100%;height:auto;" onload="setTimeout(() => window.print(), 300);" />
+            <img src="${src}" style="max-width:100%;height:auto;" onload="setTimeout(() => window.print(), 300);" />
           </body>
         </html>
       `);
@@ -229,7 +245,7 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
           <div className="min-w-0">
             <h4 className="text-xs sm:text-sm font-bold truncate">{attachment.name}</h4>
             <p className="text-[10px] text-paper-dim/70">
-              {isPdf ? 'PDF रिपोर्ट / बिल' : 'छवि (Image)'} • {(attachment.size / 1024).toFixed(0)} KB
+              {isPdf ? 'PDF रिपोर्ट / बिल' : 'बिल / रिपोर्ट फ़ोटो'} • {(attachment.size / 1024).toFixed(0)} KB
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -265,24 +281,49 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-auto p-3 bg-black/5 flex items-center justify-center min-h-[320px]">
+        <div className="flex-1 overflow-auto p-3 bg-black/5 flex flex-col items-center justify-center min-h-[320px] gap-2">
           {loading ? (
             <div className="flex flex-col items-center gap-2 text-ink-muted text-xs py-12">
               <Loader2 size={24} className="animate-spin text-gold" />
               <span>फ़ाइल लोड हो रही है...</span>
             </div>
           ) : !dataUrl ? (
-            <div className="text-xs text-coral py-12">फ़ाइल डेटा उपलब्ध नहीं हो सका।</div>
+            <div className="text-xs text-coral py-12 text-center px-4">
+              फ़ाइल डेटा इस डिवाइस में उपलब्ध नहीं हो सका।
+            </div>
           ) : isPdf ? (
-            <iframe
-              src={dataUrl}
-              title={attachment.name}
-              className="w-full h-[70vh] rounded-lg border border-paper-dim bg-white"
-            />
+            <div className="w-full flex flex-col gap-2">
+              {attachment.remoteUrl && (
+                <a
+                  href={attachment.remoteUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="self-center px-3 py-1.5 rounded-lg bg-navy text-gold text-xs font-bold flex items-center gap-1.5"
+                >
+                  <ExternalLink size={13} /> अलग व्यू में PDF खोलें
+                </a>
+              )}
+              <iframe
+                src={
+                  attachment.remoteUrl
+                    ? `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(attachment.remoteUrl)}`
+                    : dataUrl
+                }
+                title={attachment.name}
+                className="w-full h-[65vh] rounded-lg border border-paper-dim bg-white"
+              />
+            </div>
           ) : (
             <img
               src={dataUrl}
               alt={attachment.name}
+              onError={() => {
+                if (attachment.inlinePreview && dataUrl !== attachment.inlinePreview) {
+                  setDataUrl(attachment.inlinePreview);
+                } else if (attachment.remoteUrl && dataUrl !== attachment.remoteUrl) {
+                  setDataUrl(attachment.remoteUrl);
+                }
+              }}
               className="max-w-full max-h-[72vh] rounded-lg shadow-md object-contain"
             />
           )}

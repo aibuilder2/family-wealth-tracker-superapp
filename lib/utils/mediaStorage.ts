@@ -1,8 +1,9 @@
 'use client';
 
 /**
- * Offline-first Media & PDF Storage Utility
- * Stores compressed images and PDFs in IndexedDB so localStorage never overflows.
+ * Offline-first + Cloud-backed Media & PDF Storage Utility
+ * Stores compressed images and PDFs in IndexedDB AND mirrors to Cloudinary (/api/upload)
+ * so bills & reports work reliably offline and across PWA <-> Android APK.
  */
 
 export interface StoredMediaAttachment {
@@ -11,7 +12,8 @@ export interface StoredMediaAttachment {
   mimeType: string;
   size: number;
   storageKey: string;
-  inlinePreview?: string; // Lightweight base64 thumbnail for quick cards or fallback
+  inlinePreview?: string; // Readable JPEG fallback thumbnail stored inside record JSON
+  remoteUrl?: string; // Cloudinary HTTPS URL for instant cross-device viewing
   uploadedAt: string;
 }
 
@@ -67,8 +69,9 @@ export async function getAttachmentDataUrl(attachment: StoredMediaAttachment): P
     db.close();
     if (res) return res;
   } catch (e) {
-    // Fallback to inlinePreview if IndexedDB fails
+    // Fallback to cloud/inline preview if IndexedDB fails or is on another device
   }
+  if (attachment.remoteUrl) return attachment.remoteUrl;
   return attachment.inlinePreview || null;
 }
 
@@ -131,18 +134,21 @@ function compressImageDataUrl(rawDataUrl: string, maxDim = 1280, quality = 0.78)
   });
 }
 
-function createSmallThumb(rawDataUrl: string): Promise<string | undefined> {
+function createReadableInlinePreview(rawDataUrl: string): Promise<string | undefined> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const maxDim = 160;
+      // 420px JPEG at 0.65 (~20-35KB): readable bill receipt preview even if IndexedDB/cloud unavailable
+      const maxDim = 420;
       let { width, height } = img;
-      if (width > height) {
-        height = Math.round((height * maxDim) / width);
-        width = maxDim;
-      } else {
-        width = Math.round((width * maxDim) / height);
-        height = maxDim;
+      if (width > maxDim || height > maxDim) {
+        if (width > height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
       }
       const canvas = document.createElement('canvas');
       canvas.width = width;
@@ -153,25 +159,86 @@ function createSmallThumb(rawDataUrl: string): Promise<string | undefined> {
         return;
       }
       ctx.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL('image/jpeg', 0.6));
+      resolve(canvas.toDataURL('image/jpeg', 0.65));
     };
     img.onerror = () => resolve(undefined);
     img.src = rawDataUrl;
   });
 }
 
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  try {
+    const [header, base64] = dataUrl.split(',');
+    if (!header || !base64) return null;
+    const mimeMatch = header.match(/data:([^;]+)/);
+    const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+async function uploadMediaDataUrlToCloud(
+  dataUrl: string,
+  fileName: string
+): Promise<string | undefined> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return undefined;
+  try {
+    const blob = dataUrlToBlob(dataUrl);
+    if (!blob) return undefined;
+    const formData = new FormData();
+    formData.append('file', blob, fileName);
+    formData.append('folder', 'family-wealth-medical');
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    const res = await fetch('/api/upload', {
+      method: 'POST',
+      body: formData,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) return undefined;
+    const data = await res.json();
+    if (data?.success && typeof data.url === 'string') {
+      return data.url;
+    }
+  } catch {
+    // Non-fatal: local IndexedDB + inlinePreview remain intact
+  }
+  return undefined;
+}
+
 export async function processAndStoreMedicalFile(file: File): Promise<StoredMediaAttachment> {
   const id = `medf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const storageKey = `fwa-att-${id}`;
-  const isImage = file.type.startsWith('image/');
-  const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+  const lowerName = (file.name || '').toLowerCase();
+  const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
+  const isImage =
+    !isPdf &&
+    (file.type.startsWith('image/') ||
+      /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(lowerName) ||
+      file.type === '' ||
+      file.type === 'application/octet-stream');
 
   let finalDataUrl = await readFileAsDataUrl(file);
   let inlinePreview: string | undefined;
 
   if (isImage) {
-    finalDataUrl = await compressImageDataUrl(finalDataUrl, 1280, 0.78);
-    inlinePreview = await createSmallThumb(finalDataUrl);
+    if (finalDataUrl.startsWith('data:application/octet-stream')) {
+      finalDataUrl = finalDataUrl.replace('data:application/octet-stream', 'data:image/jpeg');
+    }
+    finalDataUrl = await compressImageDataUrl(finalDataUrl, 1280, 0.8);
+    inlinePreview = await createReadableInlinePreview(finalDataUrl);
+    if (!inlinePreview && finalDataUrl.length < 250000) {
+      inlinePreview = finalDataUrl;
+    }
   }
 
   let storedInDb = false;
@@ -182,18 +249,24 @@ export async function processAndStoreMedicalFile(file: File): Promise<StoredMedi
     storedInDb = false;
   }
 
-  // If DB failed and file is reasonably small (<350KB), fallback to inlinePreview
-  if (!storedInDb && finalDataUrl.length < 480000) {
+  if (!storedInDb && !inlinePreview && finalDataUrl.length < 480000) {
     inlinePreview = finalDataUrl;
   }
 
+  const safeFileName =
+    file.name || (isPdf ? 'medical-report.pdf' : `medical-bill-${Date.now()}.jpg`);
+
+  // Mirror to Cloudinary so image/PDF also opens on APK/PWA seamlessly across devices
+  const remoteUrl = await uploadMediaDataUrlToCloud(finalDataUrl, safeFileName);
+
   return {
     id,
-    name: file.name || (isPdf ? 'medical-report.pdf' : 'medical-bill.jpg'),
-    mimeType: isPdf ? 'application/pdf' : (isImage ? 'image/jpeg' : (file.type || 'application/octet-stream')),
-    size: file.size,
+    name: safeFileName,
+    mimeType: isPdf ? 'application/pdf' : (isImage ? 'image/jpeg' : (file.type || 'image/jpeg')),
+    size: file.size || finalDataUrl.length,
     storageKey,
     inlinePreview,
+    remoteUrl,
     uploadedAt: new Date().toISOString(),
   };
 }

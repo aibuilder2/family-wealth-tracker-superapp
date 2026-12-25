@@ -4,7 +4,11 @@ import React, { useState, useEffect, useRef } from 'react';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { useFamilyStore } from '@/lib/store/familyStore';
 import { getActiveUser, getKnownUsers, logoutUser, setActiveUser } from '@/lib/storage/userScopedStorage';
-import { createFullBackupPayload, restoreFullBackupFromJson } from '@/lib/utils/fullBackupRestore';
+import {
+  createFullBackupPayload,
+  mergeBackupFromJson,
+  restoreFullBackupFromJson,
+} from '@/lib/utils/fullBackupRestore';
 import {
   Database, UserCheck, LogOut, ArrowRightLeft, ShieldCheck, RefreshCw, Sparkles,
   Download, Upload, Copy, Share2, CheckCircle2, ClipboardPaste, Cloud, CloudUpload, CloudDownload
@@ -99,15 +103,29 @@ export default function SettingsPage() {
       const res = await fetch(`/api/cloud-sync?user=${encodeURIComponent(user)}`, { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok || !data.found || !data.snapshot) {
-        setCloudStatus('⚠️ Supabase क्लाउड पर अभी तक पूरा स्नैपशॉट नहीं मिला। पहले पुराने PWA में जाकर "Supabase पर भेजें" दबाएँ।');
+        setCloudStatus('⚠️ Supabase क्लाउड पर अभी तक पूरा स्नैपशॉट नहीं मिला। पहले पुराने PWA में जाकर "क्लाउड पर भेजें" दबाएँ।');
         setIsBusy(false);
         return;
       }
-      const restored = await restoreFullBackupFromJson(JSON.stringify(data.snapshot));
+      // Safe non-destructive merge: preserves all newly added local bills/entries AND adds cloud records
+      const merged = await mergeBackupFromJson(JSON.stringify(data.snapshot));
       try {
         localStorage.setItem('fwa_cloud_restored_at', data.updatedAt || new Date().toISOString());
       } catch {}
-      setCloudStatus(`✅ ${restored.keysRestored} रिकॉर्ड्स Supabase क्लाउड से वापस आ गए! पेज रिफ्रेश हो रहा है...`);
+
+      // Push unified merged state back to cloud so local additions are also saved on Supabase
+      try {
+        const unifiedPayload = await createFullBackupPayload(false);
+        await fetch('/api/cloud-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user, snapshot: unifiedPayload, force: true }),
+        });
+      } catch {}
+
+      setCloudStatus(
+        `✅ सुरक्षित मर्ज पूर्ण (${merged.keysMerged} अपडेट/नए रिकॉर्ड्स जुड़े — आपका कोई भी लोकल बिल नहीं हटा)! पेज रिफ्रेश हो रहा है...`
+      );
       setTimeout(() => {
         window.location.href = '/home';
       }, 1000);
@@ -318,7 +336,7 @@ export default function SettingsPage() {
               onClick={handlePullFromCloud}
               className="py-2 px-2.5 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
             >
-              <CloudDownload size={14} /> क्लाउड से लाएँ
+              <CloudDownload size={14} /> क्लाउड से लाएँ (Safe Merge)
             </button>
           </div>
 

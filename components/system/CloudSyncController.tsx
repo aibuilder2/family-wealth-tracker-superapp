@@ -2,7 +2,11 @@
 
 import React, { useEffect, useState, useRef } from 'react';
 import { Cloud, CloudDownload, CheckCircle2, RefreshCw, X } from 'lucide-react';
-import { createFullBackupPayload, restoreFullBackupFromJson } from '@/lib/utils/fullBackupRestore';
+import {
+  createFullBackupPayload,
+  mergeBackupFromJson,
+  cloudHasMissingData,
+} from '@/lib/utils/fullBackupRestore';
 import { getActiveUser } from '@/lib/storage/userScopedStorage';
 
 function getSnapshotMetrics(lsData: Record<string, string> | undefined | null) {
@@ -47,6 +51,7 @@ export function CloudSyncController() {
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const lastUploadedSigRef = useRef<string>('');
+  const localChangeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -97,33 +102,32 @@ export function CloudSyncController() {
 
         if (cloudData.found && cloudData.snapshot?.localStorageData) {
           const cloudMetrics = getSnapshotMetrics(cloudData.snapshot.localStorageData);
-          const alreadyRestoredAt = localStorage.getItem('fwa_cloud_restored_at');
+          const hasMissingFromCloud = cloudHasMissingData(
+            localPayload.localStorageData,
+            cloudData.snapshot.localStorageData
+          );
 
-          // Cloud has significantly richer data than this device (e.g. fresh APK vs old PWA)
-          const cloudIsRicher =
-            cloudMetrics.keysCount > localMetrics.keysCount + 1 ||
-            cloudMetrics.totalSize > localMetrics.totalSize + 400 ||
-            (cloudMetrics.hasLedgers && !localMetrics.hasLedgers);
-
-          if (cloudIsRicher) {
-            // If local device is virtually empty/default, auto-restore once silently!
+          if (hasMissingFromCloud) {
+            const alreadyRestoredAt = localStorage.getItem('fwa_cloud_restored_at');
+            // If local device is virtually empty/fresh, silently auto-merge & reload once!
             if (!localMetrics.hasLedgers && localMetrics.itemCount <= 12 && !alreadyRestoredAt) {
               setIsSyncing(true);
               setSyncMessage('☁️ Supabase क्लाउड से आपका पुराना डेटा सिंक हो रहा है...');
-              await restoreFullBackupFromJson(JSON.stringify(cloudData.snapshot));
+              await mergeBackupFromJson(JSON.stringify(cloudData.snapshot));
               try {
                 localStorage.setItem('fwa_cloud_restored_at', cloudData.updatedAt || new Date().toISOString());
               } catch {}
+              await pushLocalToCloud(true);
               if (mounted) {
-                setSyncMessage('✅ पुराना डेटा सफलतापूर्वक वापस आ गया!');
+                setSyncMessage('✅ पुराना डेटा सुरक्षित रूप से सिंक हो गया!');
                 setTimeout(() => {
                   window.location.reload();
-                }, 900);
+                }, 800);
               }
               return;
             }
 
-            // Otherwise show a clear 1-tap restore banner (never overwrite user work unasked)
+            // Otherwise show a clear non-destructive 1-tap merge banner
             const dismissed = sessionStorage.getItem('fwa_cloud_banner_dismissed');
             if (!dismissed) {
               setCloudBanner({
@@ -132,31 +136,42 @@ export function CloudSyncController() {
                 snapshot: cloudData.snapshot,
               });
             }
+            // Still push any local additions safely
             return;
           }
         }
 
-        // Local is same or richer -> safely push to cloud
-        await pushLocalToCloud(false);
+        // Local has same or newer additions -> safely push up to cloud
+        await pushLocalToCloud(true);
       } catch {
         // Silent fallback on offline mode
       }
     };
 
-    const timer = setTimeout(runInitialCloudCheck, 1800);
-    const interval = setInterval(() => pushLocalToCloud(false), 45000);
+    const onLocalDataChanged = () => {
+      if (localChangeDebounceRef.current) clearTimeout(localChangeDebounceRef.current);
+      localChangeDebounceRef.current = setTimeout(() => {
+        pushLocalToCloud(true);
+      }, 1500);
+    };
+
+    const timer = setTimeout(runInitialCloudCheck, 1500);
+    const interval = setInterval(() => pushLocalToCloud(false), 30000);
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        pushLocalToCloud(false);
+        pushLocalToCloud(true);
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('fwa-local-data-changed', onLocalDataChanged);
 
     return () => {
       mounted = false;
       clearTimeout(timer);
+      if (localChangeDebounceRef.current) clearTimeout(localChangeDebounceRef.current);
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('fwa-local-data-changed', onLocalDataChanged);
     };
   }, []);
 
@@ -164,12 +179,24 @@ export function CloudSyncController() {
     if (!cloudBanner?.snapshot) return;
     setIsSyncing(true);
     try {
-      const result = await restoreFullBackupFromJson(JSON.stringify(cloudBanner.snapshot));
+      const result = await mergeBackupFromJson(JSON.stringify(cloudBanner.snapshot));
       try {
         localStorage.setItem('fwa_cloud_restored_at', cloudBanner.updatedAt || new Date().toISOString());
       } catch {}
+
+      // Push unified merged state back to cloud so both devices stay identical
+      try {
+        const user = getActiveUser();
+        const unifiedPayload = await createFullBackupPayload(false);
+        await fetch('/api/cloud-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user, snapshot: unifiedPayload, force: true }),
+        });
+      } catch {}
+
       setCloudBanner(null);
-      setSyncMessage(`✅ ${result.keysRestored} रिकॉर्ड्स Supabase से रिस्टोर हो गए!`);
+      setSyncMessage(`✅ ${result.keysMerged} नए रिकॉर्ड्स आपके डेटा में सुरक्षित मर्ज हो गए!`);
       setTimeout(() => {
         window.location.reload();
       }, 900);
@@ -196,10 +223,10 @@ export function CloudSyncController() {
             <Cloud size={16} className="text-gold shrink-0" />
             <div className="min-w-0">
               <p className="text-[11px] font-bold text-gold truncate">
-                Supabase क्लाउड डेटा मिला ({cloudBanner.keysCount} खातों)
+                Supabase पर अतिरिक्त डेटा मिला ({cloudBanner.keysCount} खातें)
               </p>
               <p className="text-[10px] text-paper/80 truncate">
-                पुराने ऐप का डेटा यहाँ लाएँ
+                मौजूदा डेटा रखे बिना किसी नुकसान के मर्ज करें
               </p>
             </div>
           </div>
@@ -210,7 +237,7 @@ export function CloudSyncController() {
               disabled={isSyncing}
               className="px-2.5 py-1 rounded-lg bg-gold text-navy text-[11px] font-bold flex items-center gap-1 cursor-pointer hover:bg-gold-soft"
             >
-              <CloudDownload size={12} /> अभी लाएँ
+              <CloudDownload size={12} /> सेफ मर्ज करें
             </button>
             <button
               type="button"

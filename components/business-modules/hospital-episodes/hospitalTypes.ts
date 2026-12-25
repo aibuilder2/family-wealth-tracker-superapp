@@ -26,6 +26,7 @@ export interface HospitalBill {
   amount: number;
   date: string; // YYYY-MM-DD
   isInsuranceClaimable: boolean;
+  includedInPackage?: boolean; // When true, receipt is part of packageAmount (prevents double-count)
   notes?: string;
   // Paid-by & Settlement tracking
   paidByType?: PaidByType;
@@ -39,6 +40,22 @@ export interface HospitalBill {
   // Attachments
   billAttachment?: StoredMediaAttachment;
   reportAttachment?: StoredMediaAttachment;
+}
+
+export interface EpisodeAdvance {
+  id: string;
+  date: string; // YYYY-MM-DD
+  amount: number;
+  note?: string; // उदा. भर्ती एडवांस / ऑपरेशन पूर्व जमा / डिस्चार्ज फाइनल पेमेंट
+  paidByType?: PaidByType;
+  paidById?: string;
+  paidByName?: string;
+  paymentMode?: PaymentModeType;
+  settlementStatus?: SettlementStatus;
+  settledDate?: string;
+  settledBy?: string;
+  settlementNote?: string;
+  receiptAttachment?: StoredMediaAttachment;
 }
 
 export type DailyReportType =
@@ -72,8 +89,57 @@ export interface HospitalEpisode {
   status: 'ongoing' | 'discharged' | 'recovered';
   hasInsurance: boolean;
   insuranceClaimedAmount: number;
+  billingMode?: 'package' | 'itemized';
+  packageAmount?: number; // एकमुश्त पैकेज या तय फाइनल अस्पताल बिल (₹)
+  advances?: EpisodeAdvance[];
   bills: HospitalBill[];
   reports?: EpisodeDailyReport[];
+}
+
+export interface EpisodeBillingSummary {
+  hasPackage: boolean;
+  packageAmount: number;
+  totalBillsSum: number;
+  extraBillsOutsidePackage: number;
+  grandTotalCost: number;
+  hospitalBillTarget: number;
+  totalAdvancePaid: number;
+  insuranceClaimed: number;
+  balanceDueToHospital: number;
+  overpaidRefundDue: number;
+  netFamilyKharcha: number;
+}
+
+export function computeEpisodeBillingSummary(ep: HospitalEpisode): EpisodeBillingSummary {
+  const packageAmount = Number(ep.packageAmount || 0);
+  const hasPackage = ep.billingMode === 'package' || packageAmount > 0;
+  const totalBillsSum = (ep.bills || []).reduce((s, b) => s + Number(b.amount || 0), 0);
+  const extraBillsOutsidePackage = hasPackage
+    ? (ep.bills || []).filter((b) => !b.includedInPackage).reduce((s, b) => s + Number(b.amount || 0), 0)
+    : totalBillsSum;
+  const totalAdvancePaid = (ep.advances || []).reduce((s, a) => s + Number(a.amount || 0), 0);
+  const insuranceClaimed = Number(ep.insuranceClaimedAmount || 0);
+
+  const grandTotalCost = packageAmount > 0 ? packageAmount + extraBillsOutsidePackage : totalBillsSum;
+  const hospitalBillTarget = packageAmount > 0 ? packageAmount : totalBillsSum;
+  const rawBalance = hospitalBillTarget - totalAdvancePaid - insuranceClaimed;
+  const balanceDueToHospital = Math.max(0, rawBalance);
+  const overpaidRefundDue = rawBalance < 0 && totalAdvancePaid > 0 ? Math.abs(rawBalance) : 0;
+  const netFamilyKharcha = Math.max(0, grandTotalCost - insuranceClaimed);
+
+  return {
+    hasPackage,
+    packageAmount,
+    totalBillsSum,
+    extraBillsOutsidePackage,
+    grandTotalCost,
+    hospitalBillTarget,
+    totalAdvancePaid,
+    insuranceClaimed,
+    balanceDueToHospital,
+    overpaidRefundDue,
+    netFamilyKharcha,
+  };
 }
 
 export interface RegularMedicine {
@@ -139,12 +205,27 @@ export function getReportTypeLabel(t: DailyReportType): string {
   }
 }
 
-export function computeEpisodePayerSummaries(bills: HospitalBill[]): PayerSummary[] {
+export function computeEpisodePayerSummaries(
+  bills: HospitalBill[],
+  advances: EpisodeAdvance[] = []
+): PayerSummary[] {
   const map = new Map<string, PayerSummary>();
 
-  bills.forEach((b) => {
-    const pType: PaidByType = b.paidByType || 'central_fund';
-    const pName = b.paidByName?.trim() || (pType === 'central_fund' ? 'परिवार केंद्रीय कोष' : pType === 'insurance_cashless' ? 'बीमा कंपनी (Cashless)' : 'अंकुश / परिवार');
+  const addEntry = (entry: {
+    id: string;
+    amount: number;
+    paidByType?: PaidByType;
+    paidByName?: string;
+    settlementStatus?: SettlementStatus;
+  }) => {
+    const pType: PaidByType = entry.paidByType || 'central_fund';
+    const pName =
+      entry.paidByName?.trim() ||
+      (pType === 'central_fund'
+        ? 'परिवार केंद्रीय कोष'
+        : pType === 'insurance_cashless'
+        ? 'बीमा कंपनी (Cashless)'
+        : 'अंकुश / परिवार');
     const key = `${pType}::${pName.toLowerCase()}`;
 
     const existing = map.get(key) || {
@@ -158,18 +239,21 @@ export function computeEpisodePayerSummaries(bills: HospitalBill[]): PayerSummar
       pendingBillIds: [],
     };
 
-    const isPending = b.settlementStatus === 'pending';
-    existing.totalPaid += b.amount;
+    const isPending = entry.settlementStatus === 'pending';
+    existing.totalPaid += entry.amount;
     existing.billCount += 1;
     if (isPending) {
-      existing.pendingAmount += b.amount;
-      existing.pendingBillIds.push(b.id);
+      existing.pendingAmount += entry.amount;
+      existing.pendingBillIds.push(entry.id);
     } else {
-      existing.settledAmount += b.amount;
+      existing.settledAmount += entry.amount;
     }
 
     map.set(key, existing);
-  });
+  };
+
+  bills.forEach(addEntry);
+  advances.forEach(addEntry);
 
   return Array.from(map.values()).sort((a, b) => b.pendingAmount - a.pendingAmount || b.totalPaid - a.totalPaid);
 }
@@ -184,9 +268,23 @@ export function printEpisodePdfSummary(
     return;
   }
 
-  const totalBills = ep.bills.reduce((s, b) => s + b.amount, 0);
-  const netCost = Math.max(0, totalBills - (ep.insuranceClaimedAmount || 0));
-  const payers = computeEpisodePayerSummaries(ep.bills);
+  const billing = computeEpisodeBillingSummary(ep);
+  const payers = computeEpisodePayerSummaries(ep.bills, ep.advances || []);
+
+  const advanceRows = (ep.advances || [])
+    .slice()
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .map(
+      (a) => `
+      <tr>
+        <td>${a.date}</td>
+        <td><strong>${a.note || 'एडवांस / किस्त जमा'}</strong></td>
+        <td>${a.paidByName || 'परिवार कोष'} (${(a.paymentMode || 'upi').toUpperCase()})</td>
+        <td style="text-align:right;font-weight:bold;color:green;">₹${a.amount.toLocaleString('en-IN')}</td>
+      </tr>
+    `
+    )
+    .join('');
 
   const billRows = ep.bills
     .slice()
@@ -195,7 +293,7 @@ export function printEpisodePdfSummary(
       (b) => `
       <tr>
         <td>${b.date}</td>
-        <td><strong>${b.title}</strong>${b.notes ? `<br/><small style="color:#666">${b.notes}</small>` : ''}</td>
+        <td><strong>${b.title}</strong>${b.includedInPackage ? ' <small style="color:#0369a1;">(पैकेज में शामिल)</small>' : ''}${b.notes ? `<br/><small style="color:#666">${b.notes}</small>` : ''}</td>
         <td>${getCategoryLabel(b.category, allCategories)}</td>
         <td>${b.paidByName || 'परिवार कोष'}<br/><small>${b.settlementStatus === 'pending' ? '⏳ चुकता बाकी' : '✅ क्लियर'}</small></td>
         <td style="text-align:right;font-weight:bold;">₹${b.amount.toLocaleString('en-IN')}</td>
@@ -264,10 +362,20 @@ export function printEpisodePdfSummary(
           मरीज़: <strong>${ep.patientName}</strong> • अस्पताल: <strong>${ep.hospitalName}</strong> • डॉक्टर: <strong>${ep.doctorName}</strong> • भर्ती तिथि: ${ep.startDate}
         </div>
         <div class="cards">
-          <div class="card"><small>कुल अस्पताल बिल</small><strong>₹${totalBills.toLocaleString('en-IN')}</strong></div>
-          <div class="card"><small>बीमा क्लेम प्राप्त</small><strong style="color:green;">₹${(ep.insuranceClaimedAmount || 0).toLocaleString('en-IN')}</strong></div>
-          <div class="card"><small>शुद्ध पारिवारिक खर्च</small><strong>₹${netCost.toLocaleString('en-IN')}</strong></div>
+          ${billing.packageAmount > 0 ? `<div class="card"><small>तय पैकेज / फाइनल बिल</small><strong>₹${billing.packageAmount.toLocaleString('en-IN')}</strong></div>` : ''}
+          <div class="card"><small>कुल इलाज खर्च</small><strong>₹${billing.grandTotalCost.toLocaleString('en-IN')}</strong></div>
+          <div class="card"><small>कुल एडवांस / जमा</small><strong style="color:green;">₹${billing.totalAdvancePaid.toLocaleString('en-IN')}</strong></div>
+          <div class="card"><small>देना बाकी (Balance Due)</small><strong style="color:#c0392b;">₹${billing.balanceDueToHospital.toLocaleString('en-IN')}</strong></div>
+          <div class="card"><small>बीमा क्लेम प्राप्त</small><strong style="color:green;">₹${billing.insuranceClaimed.toLocaleString('en-IN')}</strong></div>
         </div>
+
+        ${(ep.advances || []).length > 0 ? `
+        <h2>💰 एडवांस व किस्त भुगतान (${(ep.advances || []).length})</h2>
+        <table>
+          <thead><tr><th>दिनांक</th><th>विवरण</th><th>भुगतानकर्ता</th><th style="text-align:right;">राशि</th></tr></thead>
+          <tbody>${advanceRows}</tbody>
+        </table>
+        ` : ''}
 
         <h2>💳 किसने भुगतान किया (Payer Settlement Summary)</h2>
         <table>

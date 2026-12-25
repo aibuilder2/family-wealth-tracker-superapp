@@ -1,10 +1,10 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   HeartPulse, Plus, Trash2, Calendar, FileText, Pill, DollarSign,
   Eye, Printer, CheckCircle2, Clock, Users, Edit3, ShieldCheck,
-  TestTube2, X, Wallet, Sparkles, Tag, Download
+  TestTube2, X, Wallet, Sparkles, Tag, Download, Briefcase, Banknote
 } from 'lucide-react';
 import { Mono } from '@/components/ui/Mono';
 import { useFamilyStore } from '@/lib/store/familyStore';
@@ -14,6 +14,7 @@ import {
   DEFAULT_BILL_CATEGORIES,
   HospitalBill,
   HospitalEpisode,
+  EpisodeAdvance,
   EpisodeDailyReport,
   DailyReportType,
   RegularMedicine,
@@ -23,6 +24,7 @@ import {
   SettlementStatus,
   getCategoryLabel,
   getReportTypeLabel,
+  computeEpisodeBillingSummary,
   computeEpisodePayerSummaries,
   printEpisodePdfSummary,
 } from './hospitalTypes';
@@ -90,21 +92,36 @@ export function HospitalEpisodesModule() {
     return [];
   });
 
+  const hasHydratedRef = useRef(false);
+  const notifyLocalChange = () => {
+    if (hasHydratedRef.current && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('fwa-local-data-changed'));
+    }
+  };
+
   useEffect(() => {
     localStorage.setItem('fwa_hospital_episodes_v1', JSON.stringify(episodes));
+    notifyLocalChange();
   }, [episodes]);
 
   useEffect(() => {
     localStorage.setItem('fwa_hospital_custom_categories_v1', JSON.stringify(customCategories));
+    notifyLocalChange();
   }, [customCategories]);
 
   useEffect(() => {
     localStorage.setItem('fwa_member_medicines_v1', JSON.stringify(medicines));
+    notifyLocalChange();
   }, [medicines]);
 
   useEffect(() => {
     localStorage.setItem('fwa_member_routine_tests_v1', JSON.stringify(routineTests));
+    notifyLocalChange();
   }, [routineTests]);
+
+  useEffect(() => {
+    hasHydratedRef.current = true;
+  }, []);
 
   const allCategories = useMemo(
     () => [...DEFAULT_BILL_CATEGORIES, ...customCategories],
@@ -140,6 +157,9 @@ export function HospitalEpisodesModule() {
   const [doctorName, setDoctorName] = useState('');
   const [epStartDate, setEpStartDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [hasInsurance, setHasInsurance] = useState(true);
+  const [epBillingMode, setEpBillingMode] = useState<'package' | 'itemized'>('package');
+  const [epPackageAmount, setEpPackageAmount] = useState<number | ''>('');
+  const [epInitialAdvance, setEpInitialAdvance] = useState<number | ''>('');
 
   useEffect(() => {
     if (members.length > 0 && !members.some((m) => m.name === patientName)) {
@@ -147,11 +167,25 @@ export function HospitalEpisodesModule() {
     }
   }, [members]);
 
-  // Insurance & Status Modal
+  // Insurance, Package & Status Modal
   const [isEditEpMetaOpen, setIsEditEpMetaOpen] = useState(false);
   const [editEpStatus, setEditEpStatus] = useState<HospitalEpisode['status']>('ongoing');
+  const [editEpBillingMode, setEditEpBillingMode] = useState<'package' | 'itemized'>('itemized');
+  const [editEpPackageAmt, setEditEpPackageAmt] = useState<number | ''>(0);
   const [editEpInsuranceAmt, setEditEpInsuranceAmt] = useState<number | ''>(0);
   const [editEpDischargeDate, setEditEpDischargeDate] = useState('');
+
+  // Add/Edit Advance / Remaining Payment Modal
+  const [isAdvanceModalOpen, setIsAdvanceModalOpen] = useState(false);
+  const [editingAdvanceId, setEditingAdvanceId] = useState<string | null>(null);
+  const [advAmount, setAdvAmount] = useState<number | ''>('');
+  const [advDate, setAdvDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [advNote, setAdvNote] = useState('भर्ती एडवांस जमा');
+  const [advPaidBySelect, setAdvPaidBySelect] = useState<string>('CENTRAL_FUND');
+  const [advOtherPayerName, setAdvOtherPayerName] = useState('');
+  const [advMode, setAdvMode] = useState<PaymentModeType>('upi');
+  const [advSettlementStatus, setAdvSettlementStatus] = useState<SettlementStatus>('settled');
+  const [advReceiptAtt, setAdvReceiptAtt] = useState<StoredMediaAttachment | undefined>(undefined);
 
   // Add/Edit Bill Modal
   const [isBillModalOpen, setIsBillModalOpen] = useState(false);
@@ -162,12 +196,43 @@ export function HospitalEpisodesModule() {
   const [billDate, setBillDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [billNotes, setBillNotes] = useState('');
   const [isClaimable, setIsClaimable] = useState(true);
+  const [billIncludedInPackage, setBillIncludedInPackage] = useState(false);
   const [billPaidBySelect, setBillPaidBySelect] = useState<string>('CENTRAL_FUND');
   const [billOtherPayerName, setBillOtherPayerName] = useState('');
   const [billPaymentMode, setBillPaymentMode] = useState<PaymentModeType>('upi');
   const [billSettlementStatus, setBillSettlementStatus] = useState<SettlementStatus>('settled');
   const [billReceiptAtt, setBillReceiptAtt] = useState<StoredMediaAttachment | undefined>(undefined);
   const [billReportAtt, setBillReportAtt] = useState<StoredMediaAttachment | undefined>(undefined);
+
+  const resolvePayerFields = (selectVal: string, otherName: string) => {
+    if (selectVal === 'INSURANCE') {
+      return {
+        paidByType: 'insurance_cashless' as PaidByType,
+        paidById: undefined,
+        paidByName: 'बीमा कंपनी (Cashless)',
+      };
+    }
+    if (selectVal === 'OTHER') {
+      return {
+        paidByType: 'other_person' as PaidByType,
+        paidById: undefined,
+        paidByName: otherName.trim() || 'अन्य व्यक्ति',
+      };
+    }
+    if (selectVal !== 'CENTRAL_FUND') {
+      const m = members.find((mem) => mem.id === selectVal);
+      return {
+        paidByType: 'member' as PaidByType,
+        paidById: m?.id,
+        paidByName: m?.name || 'परिवार सदस्य',
+      };
+    }
+    return {
+      paidByType: 'central_fund' as PaidByType,
+      paidById: undefined,
+      paidByName: 'परिवार केंद्रीय कोष',
+    };
+  };
 
   // Custom Category inline creator
   const [isCreatingCategory, setIsCreatingCategory] = useState(false);
@@ -203,6 +268,25 @@ export function HospitalEpisodesModule() {
     if (!epTitle.trim() || !hospitalName.trim()) return;
 
     const matchedMember = members.find((m) => m.name === patientName);
+    const pkgAmt = Number(epPackageAmount || 0);
+    const initAdv = Number(epInitialAdvance || 0);
+    const initialAdvances: EpisodeAdvance[] =
+      initAdv > 0
+        ? [
+            {
+              id: `adv-${Date.now()}`,
+              date: epStartDate,
+              amount: initAdv,
+              note: 'भर्ती समय एडवांस जमा',
+              paidByType: 'central_fund',
+              paidByName: 'परिवार केंद्रीय कोष',
+              paymentMode: 'upi',
+              settlementStatus: 'settled',
+              settledDate: epStartDate,
+            },
+          ]
+        : [];
+
     const newEp: HospitalEpisode = {
       id: `ep-${Date.now()}`,
       title: epTitle.trim(),
@@ -215,6 +299,9 @@ export function HospitalEpisodesModule() {
       status: 'ongoing',
       hasInsurance,
       insuranceClaimedAmount: 0,
+      billingMode: epBillingMode,
+      packageAmount: pkgAmt > 0 ? pkgAmt : undefined,
+      advances: initialAdvances,
       bills: [],
       reports: [],
     };
@@ -227,6 +314,8 @@ export function HospitalEpisodesModule() {
     setEpTitle('');
     setHospitalName('');
     setDoctorName('');
+    setEpPackageAmount('');
+    setEpInitialAdvance('');
   };
 
   const handleDeleteEpisode = (epId: string) => {
@@ -241,6 +330,10 @@ export function HospitalEpisodesModule() {
   const openEditEpMeta = () => {
     if (!activeEp) return;
     setEditEpStatus(activeEp.status);
+    setEditEpBillingMode(
+      activeEp.billingMode || (Number(activeEp.packageAmount || 0) > 0 ? 'package' : 'itemized')
+    );
+    setEditEpPackageAmt(activeEp.packageAmount || '');
     setEditEpInsuranceAmt(activeEp.insuranceClaimedAmount || 0);
     setEditEpDischargeDate(activeEp.dischargeDate || '');
     setIsEditEpMetaOpen(true);
@@ -249,12 +342,15 @@ export function HospitalEpisodesModule() {
   const saveEditEpMeta = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeEp) return;
+    const pkgNum = Number(editEpPackageAmt || 0);
     setEpisodes(
       episodes.map((ep) =>
         ep.id === activeEp.id
           ? {
               ...ep,
               status: editEpStatus,
+              billingMode: editEpBillingMode,
+              packageAmount: pkgNum > 0 ? pkgNum : undefined,
               insuranceClaimedAmount: Number(editEpInsuranceAmt || 0),
               dischargeDate: editEpDischargeDate || undefined,
             }
@@ -262,6 +358,86 @@ export function HospitalEpisodesModule() {
       )
     );
     setIsEditEpMetaOpen(false);
+  };
+
+  // ========================================================
+  // HANDLERS: ADVANCES / PACKAGE PAYMENTS
+  // ========================================================
+  const openAdvanceModal = (existing?: EpisodeAdvance, prefillRemaining?: number) => {
+    if (existing) {
+      setEditingAdvanceId(existing.id);
+      setAdvAmount(existing.amount);
+      setAdvDate(existing.date);
+      setAdvNote(existing.note || '');
+      setAdvMode(existing.paymentMode || 'upi');
+      setAdvSettlementStatus(existing.settlementStatus || 'settled');
+      setAdvReceiptAtt(existing.receiptAttachment);
+      if (existing.paidByType === 'insurance_cashless') setAdvPaidBySelect('INSURANCE');
+      else if (existing.paidByType === 'other_person') {
+        setAdvPaidBySelect('OTHER');
+        setAdvOtherPayerName(existing.paidByName || '');
+      } else if (existing.paidByType === 'member' && existing.paidById) {
+        setAdvPaidBySelect(existing.paidById);
+      } else {
+        setAdvPaidBySelect('CENTRAL_FUND');
+      }
+    } else {
+      setEditingAdvanceId(null);
+      setAdvAmount(prefillRemaining && prefillRemaining > 0 ? prefillRemaining : '');
+      setAdvDate(new Date().toISOString().split('T')[0]);
+      setAdvNote(
+        prefillRemaining && prefillRemaining > 0
+          ? 'डिस्चार्ज फाइनल / बाकी पेमेंट'
+          : (activeEp?.advances || []).length === 0
+          ? 'भर्ती समय एडवांस जमा'
+          : 'अगली किस्त / जमा'
+      );
+      setAdvPaidBySelect('CENTRAL_FUND');
+      setAdvOtherPayerName('');
+      setAdvMode('upi');
+      setAdvSettlementStatus('settled');
+      setAdvReceiptAtt(undefined);
+    }
+    setIsAdvanceModalOpen(true);
+  };
+
+  const handleSaveAdvance = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEp || !advAmount) return;
+    const payer = resolvePayerFields(advPaidBySelect, advOtherPayerName);
+    const advId = editingAdvanceId || `adv-${Date.now()}`;
+    const newAdv: EpisodeAdvance = {
+      id: advId,
+      date: advDate,
+      amount: Number(advAmount),
+      note: advNote.trim() || 'एडवांस / पेमेंट जमा',
+      ...payer,
+      paymentMode: advMode,
+      settlementStatus: advSettlementStatus,
+      settledDate: advSettlementStatus === 'settled' ? advDate : undefined,
+      receiptAttachment: advReceiptAtt,
+    };
+
+    const existingList = activeEp.advances || [];
+    const updatedAdvs = editingAdvanceId
+      ? existingList.map((a) => (a.id === editingAdvanceId ? newAdv : a))
+      : [newAdv, ...existingList];
+
+    setEpisodes(
+      episodes.map((ep) => (ep.id === activeEp.id ? { ...ep, advances: updatedAdvs } : ep))
+    );
+    setIsAdvanceModalOpen(false);
+  };
+
+  const handleDeleteAdvance = (advId: string) => {
+    if (!activeEp || !confirm('क्या आप यह एडवांस/पेमेंट एंट्री हटाना चाहते हैं?')) return;
+    setEpisodes(
+      episodes.map((ep) =>
+        ep.id === activeEp.id
+          ? { ...ep, advances: (ep.advances || []).filter((a) => a.id !== advId) }
+          : ep
+      )
+    );
   };
 
   // ========================================================
@@ -294,6 +470,7 @@ export function HospitalEpisodesModule() {
       setBillDate(existing.date);
       setBillNotes(existing.notes || '');
       setIsClaimable(existing.isInsuranceClaimable);
+      setBillIncludedInPackage(Boolean(existing.includedInPackage));
       setBillPaymentMode(existing.paymentMode || 'upi');
       setBillSettlementStatus(existing.settlementStatus || 'settled');
       setBillReceiptAtt(existing.billAttachment);
@@ -317,6 +494,7 @@ export function HospitalEpisodesModule() {
       setBillDate(new Date().toISOString().split('T')[0]);
       setBillNotes('');
       setIsClaimable(true);
+      setBillIncludedInPackage(false);
       setBillPaidBySelect('CENTRAL_FUND');
       setBillOtherPayerName('');
       setBillPaymentMode('upi');
@@ -343,22 +521,7 @@ export function HospitalEpisodesModule() {
     e.preventDefault();
     if (!activeEp || !billTitle.trim() || !billAmount) return;
 
-    let paidByType: PaidByType = 'central_fund';
-    let paidById: string | undefined;
-    let paidByName = 'परिवार केंद्रीय कोष';
-
-    if (billPaidBySelect === 'INSURANCE') {
-      paidByType = 'insurance_cashless';
-      paidByName = 'बीमा कंपनी (Cashless)';
-    } else if (billPaidBySelect === 'OTHER') {
-      paidByType = 'other_person';
-      paidByName = billOtherPayerName.trim() || 'अन्य व्यक्ति';
-    } else if (billPaidBySelect !== 'CENTRAL_FUND') {
-      const m = members.find((mem) => mem.id === billPaidBySelect);
-      paidByType = 'member';
-      paidById = m?.id;
-      paidByName = m?.name || 'परिवार सदस्य';
-    }
+    const payer = resolvePayerFields(billPaidBySelect, billOtherPayerName);
 
     const billId = editingBillId || `b-${Date.now()}`;
     const newBill: HospitalBill = {
@@ -368,10 +531,9 @@ export function HospitalEpisodesModule() {
       amount: Number(billAmount),
       date: billDate,
       isInsuranceClaimable: isClaimable,
+      includedInPackage: billIncludedInPackage,
       notes: billNotes.trim() || undefined,
-      paidByType,
-      paidById,
-      paidByName,
+      ...payer,
       paymentMode: billPaymentMode,
       settlementStatus: billSettlementStatus,
       settledDate: billSettlementStatus === 'settled' ? billDate : undefined,
@@ -513,6 +675,17 @@ export function HospitalEpisodesModule() {
                 }
               : b
           ),
+          advances: (ep.advances || []).map((a) =>
+            settleTarget.billIds.includes(a.id)
+              ? {
+                  ...a,
+                  settlementStatus: 'settled',
+                  settledDate: settleDate,
+                  settledBy: settleClearedBy,
+                  settlementNote: settleNote.trim() || undefined,
+                }
+              : a
+          ),
         };
       })
     );
@@ -563,7 +736,7 @@ export function HospitalEpisodesModule() {
   const memberCumulativeSummary = useMemo(() => {
     const targetEps = filteredEpisodes;
     const totalSpent = targetEps.reduce(
-      (sum, ep) => sum + ep.bills.reduce((bs, b) => bs + b.amount, 0),
+      (sum, ep) => sum + computeEpisodeBillingSummary(ep).grandTotalCost,
       0
     );
     const totalClaimed = targetEps.reduce((sum, ep) => sum + (ep.insuranceClaimedAmount || 0), 0);
@@ -572,7 +745,10 @@ export function HospitalEpisodesModule() {
         sum +
         ep.bills
           .filter((b) => b.settlementStatus === 'pending')
-          .reduce((bs, b) => bs + b.amount, 0),
+          .reduce((bs, b) => bs + b.amount, 0) +
+        (ep.advances || [])
+          .filter((a) => a.settlementStatus === 'pending')
+          .reduce((as, a) => as + a.amount, 0),
       0
     );
     const activeMedsCount = medicines.filter(
@@ -596,10 +772,27 @@ export function HospitalEpisodesModule() {
   }, [filteredEpisodes, medicines, routineTests, selectedMemberFilter]);
 
   const activeEpTotals = useMemo(() => {
-    if (!activeEp) return { totalBills: 0, netFamilyKharcha: 0, payers: [], reportsByDate: [] as [string, EpisodeDailyReport[]][] };
-    const totalBills = activeEp.bills.reduce((sum, b) => sum + b.amount, 0);
-    const netFamilyKharcha = Math.max(0, totalBills - (activeEp.insuranceClaimedAmount || 0));
-    const payers = computeEpisodePayerSummaries(activeEp.bills);
+    if (!activeEp) {
+      return {
+        billing: computeEpisodeBillingSummary({
+          id: '',
+          title: '',
+          patientName: '',
+          episodeType: 'hospitalization',
+          hospitalName: '',
+          doctorName: '',
+          startDate: '',
+          status: 'ongoing',
+          hasInsurance: false,
+          insuranceClaimedAmount: 0,
+          bills: [],
+        }),
+        payers: [],
+        reportsByDate: [] as [string, EpisodeDailyReport[]][],
+      };
+    }
+    const billing = computeEpisodeBillingSummary(activeEp);
+    const payers = computeEpisodePayerSummaries(activeEp.bills, activeEp.advances || []);
 
     // Group reports date-wise (descending)
     const byDateMap = new Map<string, EpisodeDailyReport[]>();
@@ -610,10 +803,10 @@ export function HospitalEpisodesModule() {
     });
     const reportsByDate = Array.from(byDateMap.entries()).sort((a, b) => b[0].localeCompare(a[0]));
 
-    return { totalBills, netFamilyKharcha, payers, reportsByDate };
+    return { billing, payers, reportsByDate };
   }, [activeEp]);
 
-  // Cross-episode pending settlements (all pending bills across visible episodes)
+  // Cross-episode pending settlements (all pending bills & advances across visible episodes)
   const crossEpisodePendingGroups = useMemo(() => {
     const groups: {
       epId: string;
@@ -626,7 +819,9 @@ export function HospitalEpisodesModule() {
     }[] = [];
 
     filteredEpisodes.forEach((ep) => {
-      const payers = computeEpisodePayerSummaries(ep.bills).filter((p) => p.pendingAmount > 0);
+      const payers = computeEpisodePayerSummaries(ep.bills, ep.advances || []).filter(
+        (p) => p.pendingAmount > 0
+      );
       payers.forEach((p) => {
         groups.push({
           epId: ep.id,
@@ -897,7 +1092,7 @@ export function HospitalEpisodesModule() {
           {filteredEpisodes.length > 0 && (
             <div className="flex gap-2 overflow-x-auto pb-1 text-xs">
               {filteredEpisodes.map((ep) => {
-                const epTotal = ep.bills.reduce((s, b) => s + b.amount, 0);
+                const epTotal = computeEpisodeBillingSummary(ep).grandTotalCost;
                 const isSelected = activeEp?.id === ep.id;
                 return (
                   <button
@@ -990,9 +1185,9 @@ export function HospitalEpisodesModule() {
                         type="button"
                         onClick={openEditEpMeta}
                         className="px-2 py-0.5 rounded-lg bg-paper-dim hover:bg-paper-dim/80 text-[10px] font-bold text-ink flex items-center gap-1 cursor-pointer"
-                        title="बीमा क्लेम व स्थिति बदलें"
+                        title="पैकेज / फाइनल बिल, बीमा क्लेम व स्थिति बदलें"
                       >
-                        <Edit3 size={11} /> बीमा/स्थिति
+                        <Edit3 size={11} /> पैकेज/बीमा
                       </button>
                       <button
                         type="button"
@@ -1020,21 +1215,161 @@ export function HospitalEpisodesModule() {
                 </div>
 
                 {/* Episode Quick Totals */}
-                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-paper-dim/60 text-center text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-paper-dim/60 text-center text-xs">
                   <div className="p-2 rounded-xl bg-paper-dim/25">
-                    <span className="text-[10px] text-ink-muted block">कुल बिल ({activeEp.bills.length})</span>
-                    <Mono className="font-bold text-coral">₹{activeEpTotals.totalBills.toLocaleString('en-IN')}</Mono>
+                    <span className="text-[10px] text-ink-muted block">
+                      {activeEpTotals.billing.packageAmount > 0 ? 'तय पैकेज / कुल खर्च' : `कुल बिल (${activeEp.bills.length})`}
+                    </span>
+                    <Mono className="font-bold text-coral">
+                      ₹{activeEpTotals.billing.grandTotalCost.toLocaleString('en-IN')}
+                    </Mono>
+                    {activeEpTotals.billing.packageAmount > 0 && activeEpTotals.billing.extraBillsOutsidePackage > 0 && (
+                      <span className="text-[9px] text-ink-muted block">
+                        पैकेज ₹{activeEpTotals.billing.packageAmount.toLocaleString('en-IN')} + अतिरिक्त ₹
+                        {activeEpTotals.billing.extraBillsOutsidePackage.toLocaleString('en-IN')}
+                      </span>
+                    )}
                   </div>
-                  <div className="p-2 rounded-xl bg-paper-dim/25">
-                    <span className="text-[10px] text-ink-muted block">बीमा से मिला</span>
-                    <Mono className="font-bold text-emerald-600">
-                      ₹{(activeEp.insuranceClaimedAmount || 0).toLocaleString('en-IN')}
+                  <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+                    <span className="text-[10px] text-ink-muted block">
+                      एडवांस / जमा ({(activeEp.advances || []).length})
+                    </span>
+                    <Mono className="font-bold text-emerald-700">
+                      ₹{activeEpTotals.billing.totalAdvancePaid.toLocaleString('en-IN')}
                     </Mono>
                   </div>
-                  <div className="p-2 rounded-xl bg-paper-dim/25">
-                    <span className="text-[10px] text-ink-muted block">शुद्ध जेब खर्च</span>
-                    <Mono className="font-bold text-ink">₹{activeEpTotals.netFamilyKharcha.toLocaleString('en-IN')}</Mono>
+                  <div
+                    className={`p-2 rounded-xl border ${
+                      activeEpTotals.billing.balanceDueToHospital > 0
+                        ? 'bg-amber-500/10 border-amber-500/30'
+                        : 'bg-paper-dim/25 border-transparent'
+                    }`}
+                  >
+                    <span className="text-[10px] text-ink-muted block">
+                      {activeEpTotals.billing.overpaidRefundDue > 0 ? 'अतिरिक्त रिफंड' : 'अस्पताल बाकी (Due)'}
+                    </span>
+                    {activeEpTotals.billing.overpaidRefundDue > 0 ? (
+                      <Mono className="font-bold text-blue-700">
+                        ₹{activeEpTotals.billing.overpaidRefundDue.toLocaleString('en-IN')}
+                      </Mono>
+                    ) : (
+                      <Mono
+                        className={`font-bold ${
+                          activeEpTotals.billing.balanceDueToHospital > 0 ? 'text-amber-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {activeEpTotals.billing.balanceDueToHospital > 0
+                          ? `₹${activeEpTotals.billing.balanceDueToHospital.toLocaleString('en-IN')}`
+                          : '✓ ₹0 चुकता'}
+                      </Mono>
+                    )}
                   </div>
+                  <div className="p-2 rounded-xl bg-paper-dim/25">
+                    <span className="text-[10px] text-ink-muted block">बीमा क्लेम / शुद्ध खर्च</span>
+                    <Mono className="font-bold text-ink">
+                      ₹{activeEpTotals.billing.netFamilyKharcha.toLocaleString('en-IN')}
+                    </Mono>
+                    {activeEpTotals.billing.insuranceClaimed > 0 && (
+                      <span className="text-[9px] text-emerald-600 block">
+                        बीमा: ₹{activeEpTotals.billing.insuranceClaimed.toLocaleString('en-IN')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Package, Advance & Remaining Balance Action Strip */}
+                <div className="p-3 rounded-xl bg-gold/10 border border-gold/30 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                      <Banknote size={15} className="text-gold-dark shrink-0" />
+                      <span>💼 पैकेज, एडवांस व बाकी पेमेंट हिसाब</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeEpTotals.billing.balanceDueToHospital > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => openAdvanceModal(undefined, activeEpTotals.billing.balanceDueToHospital)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 cursor-pointer shadow-xs"
+                        >
+                          ✅ बाकी ₹{activeEpTotals.billing.balanceDueToHospital.toLocaleString('en-IN')} चुकाएँ
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openAdvanceModal()}
+                        className="px-2.5 py-1 rounded-lg bg-navy text-gold text-[10px] font-bold hover:bg-navy-light cursor-pointer shadow-xs"
+                      >
+                        + एडवांस / किस्त जोड़ें
+                      </button>
+                    </div>
+                  </div>
+
+                  {(activeEp.advances || []).length > 0 ? (
+                    <div className="space-y-1.5 pt-1">
+                      {(activeEp.advances || [])
+                        .slice()
+                        .sort((a, b) => b.date.localeCompare(a.date))
+                        .map((adv) => {
+                          const advThumb = adv.receiptAttachment?.inlinePreview || adv.receiptAttachment?.remoteUrl;
+                          return (
+                            <div
+                              key={adv.id}
+                              className="p-2 rounded-lg bg-paper border border-paper-dim flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-bold text-ink">{adv.note || 'एडवांस जमा'}</span>
+                                  <span className="text-[10px] font-mono text-ink-muted">{adv.date}</span>
+                                </div>
+                                <p className="text-[10px] text-ink-muted">
+                                  भुगतान: <strong>{adv.paidByName || 'परिवार कोष'}</strong> ({(adv.paymentMode || 'upi').toUpperCase()})
+                                  {adv.settlementStatus === 'pending' ? ' • ⏳ वापस करना बाकी' : ' • ✓ क्लियर'}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {adv.receiptAttachment && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewAttachment(adv.receiptAttachment!)}
+                                    className="flex items-center gap-1 p-1 rounded-md bg-emerald-500/10 text-emerald-700 cursor-pointer"
+                                    title="रसीद देखें"
+                                  >
+                                    {advThumb && adv.receiptAttachment.mimeType !== 'application/pdf' ? (
+                                      <img src={advThumb} alt="Receipt" className="w-6 h-6 rounded object-cover" />
+                                    ) : (
+                                      <Eye size={12} />
+                                    )}
+                                  </button>
+                                )}
+                                <Mono className="font-bold text-emerald-700 text-xs">
+                                  ₹{adv.amount.toLocaleString('en-IN')}
+                                </Mono>
+                                <button
+                                  type="button"
+                                  onClick={() => openAdvanceModal(adv)}
+                                  className="p-1 rounded text-ink-muted hover:text-ink cursor-pointer"
+                                  title="बदलें"
+                                >
+                                  <Edit3 size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteAdvance(adv.id)}
+                                  className="p-1 rounded text-ink-muted hover:text-coral cursor-pointer"
+                                  title="हटाएं"
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-ink-muted">
+                      डिलीवरी या सर्जरी में दिया गया <strong>एडवांस</strong>, <strong>किस्त</strong> या <strong>डिस्चार्ज पर बाकी पेमेंट</strong> यहाँ जोड़ें — कुल बाकी (Due) अपने-आप दिखेगा।
+                    </p>
+                  )}
                 </div>
 
                 {/* Episode Internal 3 Tabs */}
@@ -1106,6 +1441,11 @@ export function HospitalEpisodesModule() {
                                     {getCategoryLabel(b.category, allCategories)}
                                   </span>
                                   <span className="text-[10px] font-mono text-ink-muted">{b.date}</span>
+                                  {b.includedInPackage && (
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-700 font-semibold">
+                                      पैकेज में शामिल
+                                    </span>
+                                  )}
                                   {b.isInsuranceClaimable && (
                                     <span className="text-[9px] text-emerald-600 font-semibold">• बीमा योग्य</span>
                                   )}
@@ -1146,25 +1486,51 @@ export function HospitalEpisodesModule() {
 
                             {/* Attachments + Edit/Delete */}
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-paper-dim/50">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {b.billAttachment && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewAttachment(b.billAttachment!)}
-                                    className="px-2 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer hover:bg-emerald-500/20"
-                                  >
-                                    <Eye size={11} /> बिल रसीद देखें
-                                  </button>
-                                )}
-                                {b.reportAttachment && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewAttachment(b.reportAttachment!)}
-                                    className="px-2 py-1 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer hover:bg-blue-500/20"
-                                  >
-                                    <Eye size={11} /> टेस्ट रिपोर्ट देखें
-                                  </button>
-                                )}
+                              <div className="flex flex-wrap items-center gap-2">
+                                {b.billAttachment && (() => {
+                                  const thumb = b.billAttachment.inlinePreview || b.billAttachment.remoteUrl;
+                                  const isImg = b.billAttachment.mimeType !== 'application/pdf';
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewAttachment(b.billAttachment!)}
+                                      className="px-2 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold flex items-center gap-1.5 cursor-pointer hover:bg-emerald-500/20 border border-emerald-500/20"
+                                    >
+                                      {thumb && isImg ? (
+                                        <img
+                                          src={thumb}
+                                          alt={b.billAttachment.name}
+                                          className="w-7 h-7 rounded object-cover border border-emerald-500/30 shrink-0"
+                                        />
+                                      ) : (
+                                        <Eye size={12} />
+                                      )}
+                                      <span>बिल रसीद देखें</span>
+                                    </button>
+                                  );
+                                })()}
+                                {b.reportAttachment && (() => {
+                                  const thumb = b.reportAttachment.inlinePreview || b.reportAttachment.remoteUrl;
+                                  const isImg = b.reportAttachment.mimeType !== 'application/pdf';
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewAttachment(b.reportAttachment!)}
+                                      className="px-2 py-1 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[10px] font-bold flex items-center gap-1.5 cursor-pointer hover:bg-blue-500/20 border border-blue-500/20"
+                                    >
+                                      {thumb && isImg ? (
+                                        <img
+                                          src={thumb}
+                                          alt={b.reportAttachment.name}
+                                          className="w-7 h-7 rounded object-cover border border-blue-500/30 shrink-0"
+                                        />
+                                      ) : (
+                                        <Eye size={12} />
+                                      )}
+                                      <span>टेस्ट रिपोर्ट देखें</span>
+                                    </button>
+                                  );
+                                })()}
                               </div>
 
                               <div className="flex items-center gap-1">
@@ -1430,6 +1796,66 @@ export function HospitalEpisodesModule() {
                   className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
                 />
               </div>
+
+              {/* Package / Lump-sum & Admission Advance Section */}
+              <div className="p-3 rounded-xl bg-gold/10 border border-gold/30 space-y-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-ink mb-1">बिलिंग प्रकार (Package या अलग-अलग बिल)</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEpBillingMode('package')}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        epBillingMode === 'package'
+                          ? 'bg-navy text-gold border-navy'
+                          : 'bg-paper text-ink-muted border-paper-dim'
+                      }`}
+                    >
+                      💼 एकमुश्त पैकेज (Fixed)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEpBillingMode('itemized')}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        epBillingMode === 'itemized'
+                          ? 'bg-navy text-gold border-navy'
+                          : 'bg-paper text-ink-muted border-paper-dim'
+                      }`}
+                    >
+                      🧾 अलग-अलग बिल जोड़ें
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-ink-muted mb-1">
+                      {epBillingMode === 'package' ? 'तय पैकेज / कुल बिल (₹)' : 'अनुमानित कुल खर्च (₹)'}
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="उदा. 45000"
+                      value={epPackageAmount}
+                      onChange={(e) => setEpPackageAmount(e.target.value === '' ? '' : Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-ink-muted mb-1">
+                      भर्ती एडवांस जमा (₹, वैकल्पिक)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="उदा. 15000"
+                      value={epInitialAdvance}
+                      onChange={(e) => setEpInitialAdvance(e.target.value === '' ? '' : Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim font-mono font-bold"
+                    />
+                  </div>
+                </div>
+              </div>
               <label className="flex items-center gap-2 cursor-pointer font-semibold text-ink pt-1">
                 <input
                   type="checkbox"
@@ -1464,9 +1890,47 @@ export function HospitalEpisodesModule() {
       {/* ======================================================== */}
       {isEditEpMetaOpen && activeEp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
-          <div className="w-full max-w-sm bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-4">
-            <h3 className="text-sm font-bold text-ink">🛡️ बीमा क्लेम व डिस्चार्ज स्थिति अपडेट</h3>
+          <div className="w-full max-w-sm bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-4 max-h-[90vh] overflow-y-auto">
+            <h3 className="text-sm font-bold text-ink">💼 पैकेज / फाइनल बिल, बीमा व स्थिति अपडेट</h3>
             <form onSubmit={saveEditEpMeta} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">बिलिंग प्रकार</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEditEpBillingMode('package')}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                      editEpBillingMode === 'package'
+                        ? 'bg-navy text-gold border-navy'
+                        : 'bg-paper text-ink-muted border-paper-dim'
+                    }`}
+                  >
+                    💼 एकमुश्त पैकेज
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditEpBillingMode('itemized')}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                      editEpBillingMode === 'itemized'
+                        ? 'bg-navy text-gold border-navy'
+                        : 'bg-paper text-ink-muted border-paper-dim'
+                    }`}
+                  >
+                    🧾 आइटमवार बिल
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">तय पैकेज / कुल फाइनल अस्पताल बिल (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="उदा. 45000 (यदि पैकेज नहीं तो 0 रखें)"
+                  value={editEpPackageAmt}
+                  onChange={(e) => setEditEpPackageAmt(e.target.value === '' ? '' : Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold"
+                />
+              </div>
               <div>
                 <label className="block text-ink-muted font-bold mb-1">इलाज की स्थिति</label>
                 <select
@@ -1696,7 +2160,7 @@ export function HospitalEpisodesModule() {
                       <option value="insurance">Cashless बीमा</option>
                     </select>
                   </div>
-                  <div className="flex items-end pb-1">
+                  <div className="flex flex-col gap-1.5 pb-1">
                     <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold">
                       <input
                         type="checkbox"
@@ -1706,6 +2170,17 @@ export function HospitalEpisodesModule() {
                       />
                       <span>बीमा क्लेम में मान्य</span>
                     </label>
+                    {activeEpTotals.billing.hasPackage && (
+                      <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-blue-700">
+                        <input
+                          type="checkbox"
+                          checked={billIncludedInPackage}
+                          onChange={(e) => setBillIncludedInPackage(e.target.checked)}
+                          className="rounded text-blue-600"
+                        />
+                        <span>यह बिल तय पैकेज के अंदर शामिल है (अतिरिक्त न जोड़ें)</span>
+                      </label>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1972,6 +2447,163 @@ export function HospitalEpisodesModule() {
         attachment={previewAttachment}
         onClose={() => setPreviewAttachment(null)}
       />
+
+      {/* ======================================================== */}
+      {/* MODAL 7: ADD / EDIT ADVANCE OR REMAINING HOSPITAL PAYMENT */}
+      {/* ======================================================== */}
+      {isAdvanceModalOpen && activeEp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-3 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-ink">
+                  {editingAdvanceId ? '✏️ एडवांस / पेमेंट बदलें' : '💰 एडवांस / बाकी अस्पताल पेमेंट जोड़ें'}
+                </h3>
+                <p className="text-[10px] text-ink-muted">
+                  एपिसोड: {activeEp.title} ({activeEp.patientName})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAdvanceModalOpen(false)}
+                className="text-ink-muted hover:text-ink cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAdvance} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">राशि (₹)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    placeholder="उदा. 15000"
+                    value={advAmount}
+                    onChange={(e) => setAdvAmount(e.target.value === '' ? '' : Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">दिनांक</label>
+                  <input
+                    type="date"
+                    required
+                    value={advDate}
+                    onChange={(e) => setAdvDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">विवरण (कब / किसलिए जमा)</label>
+                <input
+                  type="text"
+                  placeholder="उदा. भर्ती एडवांस / ऑपरेशन पूर्व / डिस्चार्ज बाकी पेमेंट"
+                  value={advNote}
+                  onChange={(e) => setAdvNote(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                />
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {['भर्ती एडवांस जमा', 'ऑपरेशन / डिलीवरी किस्त', 'डिस्चार्ज फाइनल पेमेंट'].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setAdvNote(preset)}
+                      className="px-2 py-0.5 rounded-full bg-paper-dim/50 hover:bg-gold/20 text-[10px] font-semibold text-ink cursor-pointer"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">किसने भुगतान किया?</label>
+                  <select
+                    value={advPaidBySelect}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setAdvPaidBySelect(v);
+                      setAdvSettlementStatus(v === 'CENTRAL_FUND' || v === 'INSURANCE' ? 'settled' : 'pending');
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                  >
+                    <option value="CENTRAL_FUND">🏛️ परिवार केंद्रीय कोष</option>
+                    {members.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        👤 {m.name} (जेब से दिया)
+                      </option>
+                    ))}
+                    <option value="INSURANCE">🛡️ बीमा (Cashless)</option>
+                    <option value="OTHER">🤝 अन्य व्यक्ति</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">माध्यम</label>
+                  <select
+                    value={advMode}
+                    onChange={(e) => setAdvMode(e.target.value as PaymentModeType)}
+                    className="w-full px-2.5 py-2 rounded-xl bg-paper border border-paper-dim"
+                  >
+                    <option value="upi">UPI (PhonePe/GPay)</option>
+                    <option value="cash">नकद (Cash)</option>
+                    <option value="card">ATM / कार्ड</option>
+                    <option value="insurance">Cashless बीमा</option>
+                  </select>
+                </div>
+              </div>
+
+              {advPaidBySelect === 'OTHER' && (
+                <input
+                  type="text"
+                  required
+                  placeholder="भुगतान करने वाले व्यक्ति का नाम लिखें"
+                  value={advOtherPayerName}
+                  onChange={(e) => setAdvOtherPayerName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                />
+              )}
+
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">वापस भुगतान स्थिति</label>
+                <select
+                  value={advSettlementStatus}
+                  onChange={(e) => setAdvSettlementStatus(e.target.value as SettlementStatus)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                >
+                  <option value="settled">✅ क्लियर / चुकता हो गया</option>
+                  <option value="pending">⏳ चुकता बाकी (बाद में Clear करना है)</option>
+                </select>
+              </div>
+
+              <AttachmentPicker
+                label="🧾 एडवांस / पेमेंट रसीद फ़ोटो या PDF (वैकल्पिक)"
+                attachment={advReceiptAtt}
+                onChange={setAdvReceiptAtt}
+                onPreview={setPreviewAttachment}
+              />
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAdvanceModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl bg-paper-dim text-ink font-semibold cursor-pointer"
+                >
+                  रद्द करें
+                </button>
+                <button type="submit" className="flex-1 py-2.5 rounded-xl bg-gold text-navy font-bold cursor-pointer">
+                  {editingAdvanceId ? 'अपडेट करें' : 'पेमेंट सेव करें'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
