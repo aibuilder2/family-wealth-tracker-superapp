@@ -4,11 +4,11 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   HeartPulse, Plus, Trash2, Calendar, FileText, Pill, DollarSign,
   Eye, Printer, CheckCircle2, Clock, Users, Edit3, ShieldCheck,
-  TestTube2, X, Wallet, Sparkles, Tag, Download, Briefcase, Banknote
+  TestTube2, X, Wallet, Sparkles, Tag, Download, Briefcase, Banknote, Loader2
 } from 'lucide-react';
 import { Mono } from '@/components/ui/Mono';
 import { useFamilyStore } from '@/lib/store/familyStore';
-import { StoredMediaAttachment } from '@/lib/utils/mediaStorage';
+import { StoredMediaAttachment, getAttachmentDataUrl } from '@/lib/utils/mediaStorage';
 import {
   BillCategoryDef,
   DEFAULT_BILL_CATEGORIES,
@@ -216,6 +216,34 @@ export function HospitalEpisodesModule() {
   const [billSettlementStatus, setBillSettlementStatus] = useState<SettlementStatus>('settled');
   const [billReceiptAtt, setBillReceiptAtt] = useState<StoredMediaAttachment | undefined>(undefined);
   const [billReportAtt, setBillReportAtt] = useState<StoredMediaAttachment | undefined>(undefined);
+  const [aiBillLoading, setAiBillLoading] = useState(false);
+
+  const handleAnalyzeBillWithAI = async () => {
+    if (!billReceiptAtt) return;
+    setAiBillLoading(true);
+    try {
+      const dataUrl = await getAttachmentDataUrl(billReceiptAtt);
+      if (!dataUrl) throw new Error('फ़ोटो नहीं मिली');
+      const res = await fetch('/api/medical/analyze-prescription', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageDataUrl: dataUrl, mode: 'bill' }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success && json.data) {
+        if (json.data.title) setBillTitle(String(json.data.title));
+        if (Number(json.data.amount) > 0) setBillAmount(Number(json.data.amount));
+        if (json.data.date && /^\d{4}-\d{2}-\d{2}$/.test(json.data.date)) setBillDate(json.data.date);
+        if (json.data.notes) setBillNotes(String(json.data.notes));
+      } else {
+        alert(json.error || 'AI बिल नहीं पढ़ सका — कृपया मैनुअल रूप से भरें।');
+      }
+    } catch {
+      alert('AI विश्लेषण असफल रहा — कृपया मैनुअल भरें।');
+    } finally {
+      setAiBillLoading(false);
+    }
+  };
 
   const resolvePayerFields = (selectVal: string, otherName: string) => {
     if (selectVal === 'INSURANCE') {
@@ -2223,6 +2251,23 @@ export function HospitalEpisodesModule() {
                 onChange={setBillReceiptAtt}
                 onPreview={setPreviewAttachment}
               />
+
+              {billReceiptAtt && (
+                <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-navy/5 border border-gold/40">
+                  <span className="text-[10px] text-ink-muted font-semibold">
+                    चाहें तो AI से बिल राशि/नाम भरवाएँ (वैकल्पिक):
+                  </span>
+                  <button
+                    type="button"
+                    disabled={aiBillLoading}
+                    onClick={handleAnalyzeBillWithAI}
+                    className="px-2.5 py-1 rounded-lg bg-navy text-gold text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    {aiBillLoading ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
+                    {aiBillLoading ? 'पढ़ रहा है...' : '✨ AI से बिल भरें (वैकल्पिक)'}
+                  </button>
+                </div>
+              )}
 
               {/* Lab Report Attachment (Camera / Gallery / PDF) */}
               <AttachmentPicker

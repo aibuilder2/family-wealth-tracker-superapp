@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useRef, useState, useEffect, useId } from 'react';
-import { Camera, Image as ImageIcon, FileText, X, Eye, Download, Printer, Loader2, ExternalLink } from 'lucide-react';
+import { Camera, Image as ImageIcon, FileText, X, Eye, Download, Printer, Loader2, ExternalLink, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   StoredMediaAttachment,
   processAndStoreMedicalFile,
@@ -270,8 +270,10 @@ interface AttachmentViewerModalProps {
 export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerModalProps) {
   const [dataUrl, setDataUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
 
   useEffect(() => {
+    setZoomed(false);
     if (!attachment) {
       setDataUrl(null);
       return;
@@ -343,6 +345,17 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {dataUrl && !isPdf && (
+              <button
+                type="button"
+                onClick={() => setZoomed(!zoomed)}
+                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                title={zoomed ? 'ज़ूम कम करें' : 'साफ़ पढ़ने के लिए ज़ूम करें'}
+              >
+                {zoomed ? <ZoomOut size={13} /> : <ZoomIn size={13} />}
+                <span className="hidden sm:inline">{zoomed ? 'सामान्य' : 'ज़ूम'}</span>
+              </button>
+            )}
             {dataUrl && (
               <>
                 <button
@@ -407,18 +420,25 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
               />
             </div>
           ) : (
-            <img
-              src={dataUrl}
-              alt={attachment.name}
-              onError={() => {
-                if (attachment.inlinePreview && dataUrl !== attachment.inlinePreview) {
-                  setDataUrl(attachment.inlinePreview);
-                } else if (attachment.remoteUrl && dataUrl !== attachment.remoteUrl) {
-                  setDataUrl(attachment.remoteUrl);
+            <div className={`w-full flex ${zoomed ? 'justify-start items-start overflow-auto' : 'justify-center items-center'}`}>
+              <img
+                src={dataUrl}
+                alt={attachment.name}
+                onClick={() => setZoomed(!zoomed)}
+                onError={() => {
+                  if (attachment.inlinePreview && dataUrl !== attachment.inlinePreview) {
+                    setDataUrl(attachment.inlinePreview);
+                  } else if (attachment.remoteUrl && dataUrl !== attachment.remoteUrl) {
+                    setDataUrl(attachment.remoteUrl);
+                  }
+                }}
+                className={
+                  zoomed
+                    ? 'w-[180%] max-w-none rounded-lg shadow-md cursor-zoom-out'
+                    : 'max-w-full max-h-[72vh] rounded-lg shadow-md object-contain cursor-zoom-in'
                 }
-              }}
-              className="max-w-full max-h-[72vh] rounded-lg shadow-md object-contain"
-            />
+              />
+            </div>
           )}
         </div>
       </div>

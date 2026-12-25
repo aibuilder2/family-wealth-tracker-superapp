@@ -3,11 +3,11 @@
 import React, { useState, useEffect } from 'react';
 import {
   Pill, TestTube2, Plus, Eye, Trash2, CheckCircle2, Clock, Edit3, X,
-  User, Calendar, BellRing, PhoneCall, Printer, Settings2, Volume2, Utensils
+  User, Calendar, BellRing, PhoneCall, Printer, Settings2, Volume2, Utensils, Sparkles, Loader2
 } from 'lucide-react';
 import { Mono } from '@/components/ui/Mono';
 import { Member } from '@/types';
-import { StoredMediaAttachment } from '@/lib/utils/mediaStorage';
+import { StoredMediaAttachment, getAttachmentDataUrl } from '@/lib/utils/mediaStorage';
 import {
   DEFAULT_TIMETABLE_SETTINGS,
   HospitalEpisode,
@@ -113,9 +113,16 @@ export function MemberHealthPanels({
   const [medAlarmEnabled, setMedAlarmEnabled] = useState(true);
   const [medNotes, setMedNotes] = useState('');
   const [medAttachment, setMedAttachment] = useState<StoredMediaAttachment | undefined>(undefined);
+  const [aiRxLoading, setAiRxLoading] = useState(false);
+  const [aiRxError, setAiRxError] = useState<string | null>(null);
+  const [aiParsedMeds, setAiParsedMeds] = useState<any[] | null>(null);
+  const [aiRxDoctor, setAiRxDoctor] = useState('');
+  const [aiRxPurpose, setAiRxPurpose] = useState('');
 
   // Routine Test / Disease Report Modal State
   const [isTestModalOpen, setIsTestModalOpen] = useState(false);
+  const [aiReportLoading, setAiReportLoading] = useState(false);
+  const [aiReportMsg, setAiReportMsg] = useState<string | null>(null);
   const [testMemberName, setTestMemberName] = useState(
     selectedMemberName !== 'ALL' ? selectedMemberName : (members[0]?.name || 'सदस्य')
   );
@@ -196,7 +203,150 @@ export function MemberHealthPanels({
       setMedNotes('');
       setMedAttachment(undefined);
     }
+    setAiRxError(null);
+    setAiParsedMeds(null);
     setIsMedModalOpen(true);
+  };
+
+  const applySingleAiMedToForm = (item: any, doc?: string, defaultPurpose?: string) => {
+    setMedName(item.medicineName || '');
+    setMedDoseQty(item.doseQty || '1 गोली');
+    if (
+      item.mealRelation === 'before_meal' ||
+      item.mealRelation === 'after_meal' ||
+      item.mealRelation === 'anytime'
+    ) {
+      setMedMealRel(item.mealRelation);
+    }
+    if (Array.isArray(item.scheduleSlots) && item.scheduleSlots.length > 0) {
+      const valid = item.scheduleSlots.filter((s: string) =>
+        ['morning', 'afternoon', 'night', 'custom'].includes(s)
+      );
+      if (valid.length > 0) setMedSlots(valid);
+    }
+    setMedPurpose(item.purpose || defaultPurpose || '');
+    setMedReasonDetail(item.reasonDetail || '');
+    if (doc) setMedDoctor(doc);
+    if (item.totalPills) {
+      setMedTotalPills(Number(item.totalPills));
+      setMedRemainingPills(Number(item.totalPills));
+    }
+  };
+
+  const handleAnalyzePrescriptionWithAI = async () => {
+    if (!medAttachment) return;
+    setAiRxLoading(true);
+    setAiRxError(null);
+    setAiParsedMeds(null);
+    try {
+      const dataUrl = await getAttachmentDataUrl(medAttachment);
+      if (!dataUrl) throw new Error('फ़ोटो डेटा उपलब्ध नहीं हो सका');
+      const res = await fetch('/api/medical/analyze-prescription', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageDataUrl: dataUrl, mode: 'prescription' }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'AI पर्चा नहीं पढ़ सका');
+      }
+      const list = Array.isArray(json.data?.medicines) ? json.data.medicines : [];
+      if (list.length === 0) {
+        throw new Error('पर्चे में दवाई स्पष्ट नहीं मिली — कृपया मैनुअल रूप से भरें।');
+      }
+      const doc = json.data?.doctorName || '';
+      const mainPurpose = json.data?.purpose || '';
+      setAiRxDoctor(doc);
+      setAiRxPurpose(mainPurpose);
+      if (list.length === 1) {
+        applySingleAiMedToForm(list[0], doc, mainPurpose);
+      } else {
+        setAiParsedMeds(list);
+        applySingleAiMedToForm(list[0], doc, mainPurpose);
+      }
+    } catch (e: any) {
+      setAiRxError(e?.message || 'AI विश्लेषण असफल रहा — कृपया मैनुअल भरें।');
+    } finally {
+      setAiRxLoading(false);
+    }
+  };
+
+  const handleSaveAllAiParsedMeds = () => {
+    if (!aiParsedMeds || aiParsedMeds.length === 0) return;
+    const memberObj = members.find((m) => m.name === medMemberName);
+    const linkedEp = episodes.find((ep) => ep.id === medEpisodeId);
+
+    aiParsedMeds.forEach((item, idx) => {
+      const slots: MedicineSlotKey[] =
+        Array.isArray(item.scheduleSlots) && item.scheduleSlots.length > 0
+          ? item.scheduleSlots.filter((s: string) => ['morning', 'afternoon', 'night', 'custom'].includes(s))
+          : ['morning', 'night'];
+      const mRel: MealRelation =
+        item.mealRelation === 'before_meal' || item.mealRelation === 'after_meal'
+          ? item.mealRelation
+          : 'after_meal';
+      const qty = item.doseQty || '1 गोली';
+      const pillsNum = item.totalPills ? Number(item.totalPills) : 10;
+
+      onSaveMedicine({
+        id: `med-${Date.now()}-${idx}`,
+        memberId: memberObj?.id,
+        memberName: medMemberName,
+        episodeId: linkedEp?.id,
+        episodeTitle: linkedEp?.title,
+        medicineName: String(item.medicineName || `दवाई ${idx + 1}`).trim(),
+        doseQty: qty,
+        mealRelation: mRel,
+        scheduleSlots: slots.length > 0 ? slots : ['morning', 'night'],
+        dosageTiming: `${qty} (${getMealRelationHindi(mRel)})`,
+        purpose: item.purpose || aiRxPurpose || 'इलाज / रिकवरी',
+        reasonDetail: item.reasonDetail || undefined,
+        prescribedBy: aiRxDoctor || medDoctor || undefined,
+        startDate: medStartDate,
+        totalPills: pillsNum,
+        remainingPills: pillsNum,
+        alertMode: medAlertMode,
+        alarmEnabled: medAlarmEnabled,
+        status: 'active',
+        prescriptionAttachment: medAttachment,
+      });
+    });
+    setAiParsedMeds(null);
+    setIsMedModalOpen(false);
+  };
+
+  const handleAnalyzeReportWithAI = async () => {
+    if (!testReportAtt) return;
+    setAiReportLoading(true);
+    setAiReportMsg(null);
+    try {
+      const dataUrl = await getAttachmentDataUrl(testReportAtt);
+      if (!dataUrl) throw new Error('फ़ोटो डेटा उपलब्ध नहीं');
+      const res = await fetch('/api/medical/analyze-prescription', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageDataUrl: dataUrl, mode: 'report' }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'AI रिपोर्ट नहीं पढ़ पाया');
+      }
+      const d = json.data || {};
+      if (d.diseaseName) setTestDiseaseName(d.diseaseName);
+      if (d.testName) setTestName(d.testName);
+      if (d.resultValue) setTestResult(d.resultValue);
+      if (d.normalRange) setTestRange(d.normalRange);
+      if (d.statusFlag === 'normal' || d.statusFlag === 'borderline' || d.statusFlag === 'attention') {
+        setTestStatusFlag(d.statusFlag);
+      }
+      if (d.labName) setTestLab(d.labName);
+      if (d.date && /^\d{4}-\d{2}-\d{2}$/.test(d.date)) setTestDate(d.date);
+      setAiReportMsg(`✅ AI ने रिपोर्ट पढ़कर फ़ॉर्म भर दिया${d.summaryHindi ? `: ${d.summaryHindi}` : '!'}`);
+    } catch (e: any) {
+      setAiReportMsg(`⚠️ ${e?.message || 'कृपया मैनुअल रूप से भरें।'}`);
+    } finally {
+      setAiReportLoading(false);
+    }
   };
 
   const toggleSlot = (slot: MedicineSlotKey) => {
@@ -299,6 +449,7 @@ export function MemberHealthPanels({
     setTestSettlementStatus('settled');
     setTestBillAtt(undefined);
     setTestReportAtt(undefined);
+    setAiReportMsg(null);
     setIsTestModalOpen(true);
   };
 
@@ -907,9 +1058,76 @@ export function MemberHealthPanels({
                 <AttachmentPicker
                   label="📄 डिस्चार्ज पर्चा / दवाई फोटो (कैमरा / गैलरी / PDF)"
                   attachment={medAttachment}
-                  onChange={setMedAttachment}
+                  onChange={(att) => {
+                    setMedAttachment(att);
+                    setAiRxError(null);
+                    setAiParsedMeds(null);
+                  }}
                   onPreview={onPreviewAttachment}
                 />
+
+                {medAttachment && (
+                  <div className="p-2.5 rounded-xl bg-navy/5 border border-gold/40 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold text-ink-muted">
+                        चाहें तो AI से पर्चे की दवाइयाँ स्वतः पढ़वाएँ (वैकल्पिक):
+                      </span>
+                      <button
+                        type="button"
+                        disabled={aiRxLoading}
+                        onClick={handleAnalyzePrescriptionWithAI}
+                        className="px-2.5 py-1.5 rounded-lg bg-navy text-gold hover:bg-navy-light text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      >
+                        {aiRxLoading ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Sparkles size={12} />
+                        )}
+                        {aiRxLoading ? 'AI पर्चा पढ़ रहा है...' : '✨ AI से पर्चा पढ़ें (वैकल्पिक)'}
+                      </button>
+                    </div>
+
+                    {aiRxError && (
+                      <p className="text-[10px] text-coral font-semibold">{aiRxError}</p>
+                    )}
+
+                    {aiParsedMeds && aiParsedMeds.length > 1 && (
+                      <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-emerald-800">
+                            ✨ पर्चे में {aiParsedMeds.length} दवाइयाँ मिलीं:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleSaveAllAiParsedMeds}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer hover:bg-emerald-700"
+                          >
+                            ✅ सभी {aiParsedMeds.length} एक साथ सेव करें
+                          </button>
+                        </div>
+                        <div className="space-y-1 max-h-28 overflow-y-auto">
+                          {aiParsedMeds.map((pm, i) => (
+                            <div
+                              key={i}
+                              className="flex items-center justify-between gap-2 text-[10px] bg-paper px-2 py-1 rounded border border-paper-dim"
+                            >
+                              <span className="truncate font-semibold">
+                                {i + 1}. {pm.medicineName} ({getMealRelationHindi(pm.mealRelation)})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => applySingleAiMedToForm(pm, aiRxDoctor, aiRxPurpose)}
+                                className="text-blue-600 font-bold shrink-0 cursor-pointer"
+                              >
+                                फॉर्म में भरें
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex gap-2 pt-2">
                   <button
@@ -1251,9 +1469,32 @@ export function MemberHealthPanels({
               <AttachmentPicker
                 label="🔬 बीमारी / जांच रिपोर्ट अपलोड करें (कैमरा / गैलरी / PDF)"
                 attachment={testReportAtt}
-                onChange={setTestReportAtt}
+                onChange={(att) => {
+                  setTestReportAtt(att);
+                  setAiReportMsg(null);
+                }}
                 onPreview={onPreviewAttachment}
               />
+
+              {testReportAtt && (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl bg-navy/5 border border-gold/40">
+                  <span className="text-[10px] text-ink-muted font-semibold">
+                    चाहें तो AI से रिपोर्ट पढ़वाएँ (वैकल्पिक):
+                  </span>
+                  <button
+                    type="button"
+                    disabled={aiReportLoading}
+                    onClick={handleAnalyzeReportWithAI}
+                    className="px-2.5 py-1 rounded-lg bg-navy text-gold text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    {aiReportLoading ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
+                    {aiReportLoading ? 'पढ़ा जा रहा है...' : '✨ AI से रिपोर्ट पढ़ें (वैकल्पिक)'}
+                  </button>
+                  {aiReportMsg && (
+                    <p className="w-full text-[10px] font-semibold text-emerald-700">{aiReportMsg}</p>
+                  )}
+                </div>
+              )}
 
               <AttachmentPicker
                 label="🧾 बिल / रसीद अपलोड करें (वैकल्पिक)"

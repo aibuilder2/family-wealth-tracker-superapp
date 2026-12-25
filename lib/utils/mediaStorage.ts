@@ -139,7 +139,7 @@ function fileViaObjectUrlToJpegDataUrl(file: File, maxDim = 1280, quality = 0.8)
   });
 }
 
-function compressImageDataUrl(rawDataUrl: string, maxDim = 1280, quality = 0.8): Promise<string> {
+function compressImageDataUrl(rawDataUrl: string, maxDim = 1920, quality = 0.88): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
@@ -173,7 +173,7 @@ function createReadableInlinePreview(rawDataUrl: string): Promise<string | undef
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const maxDim = 420;
+      const maxDim = 640;
       let { width, height } = img;
       if (width > maxDim || height > maxDim) {
         if (width > height) {
@@ -193,7 +193,7 @@ function createReadableInlinePreview(rawDataUrl: string): Promise<string | undef
         return;
       }
       ctx.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL('image/jpeg', 0.65));
+      resolve(canvas.toDataURL('image/jpeg', 0.72));
     };
     img.onerror = () => resolve(undefined);
     img.src = rawDataUrl;
@@ -271,7 +271,7 @@ export async function processDataUrlAndStore(opts: {
     if (finalDataUrl.startsWith('data:application/octet-stream')) {
       finalDataUrl = finalDataUrl.replace('data:application/octet-stream', 'data:image/jpeg');
     }
-    finalDataUrl = await compressImageDataUrl(finalDataUrl, 1280, 0.8);
+    finalDataUrl = await compressImageDataUrl(finalDataUrl, 1920, 0.88);
     inlinePreview = await createReadableInlinePreview(finalDataUrl);
     if (!inlinePreview && finalDataUrl.length < 250000) {
       inlinePreview = finalDataUrl;
@@ -316,7 +316,7 @@ export async function processAndStoreMedicalFile(file: File): Promise<StoredMedi
     rawDataUrl = await readFileAsDataUrl(file);
   } catch (readErr) {
     if (!isPdf) {
-      rawDataUrl = await fileViaObjectUrlToJpegDataUrl(file, 1280, 0.8);
+      rawDataUrl = await fileViaObjectUrlToJpegDataUrl(file, 1920, 0.88);
     } else {
       throw readErr;
     }

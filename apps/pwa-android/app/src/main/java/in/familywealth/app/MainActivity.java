@@ -243,7 +243,7 @@ public class MainActivity extends AppCompatActivity {
                 BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, bounds);
 
                 int sampleSize = 1;
-                int maxDim = 1280;
+                int maxDim = 1920;
                 while ((bounds.outWidth / sampleSize) > maxDim * 2 || (bounds.outHeight / sampleSize) > maxDim * 2) {
                     sampleSize *= 2;
                 }
@@ -266,7 +266,7 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                bmp.compress(Bitmap.CompressFormat.JPEG, 82, baos);
+                bmp.compress(Bitmap.CompressFormat.JPEG, 88, baos);
                 bmp.recycle();
                 byte[] jpegBytes = baos.toByteArray();
                 byteSize = jpegBytes.length;
