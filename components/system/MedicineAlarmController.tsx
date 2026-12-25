@@ -143,7 +143,13 @@ function syncNativeAndroidAlarms(
   if (!bridge || typeof bridge.scheduleMedicineAlarm !== 'function') return;
   if (!settings.ringEnabled) return;
 
-  const activeMeds = medicines.filter((m) => m.status === 'active' && m.alarmEnabled !== false);
+  const todayStr = getTodayDateStr();
+  const activeMeds = medicines.filter(
+    (m) =>
+      m.status === 'active' &&
+      m.alarmEnabled !== false &&
+      (!m.startDate || m.startDate <= todayStr)
+  );
   const slotDefaults: { slot: MedicineSlotKey; time: string }[] = [
     { slot: 'morning', time: settings.morningTime || '10:00' },
     { slot: 'afternoon', time: settings.afternoonTime || '14:00' },
@@ -302,10 +308,15 @@ export function MedicineAlarmController() {
     const checkDueAlarms = () => {
       const settings = readSettings();
       if (!settings.ringEnabled) return;
-      const meds = readMedicines().filter((m) => m.status === 'active' && m.alarmEnabled !== false);
+      const todayStr = getTodayDateStr();
+      const meds = readMedicines().filter(
+        (m) =>
+          m.status === 'active' &&
+          m.alarmEnabled !== false &&
+          (!m.startDate || m.startDate <= todayStr)
+      );
       if (meds.length === 0) return;
 
-      const todayStr = getTodayDateStr();
       const nowHHMM = getNowHHMM();
       const nowMs = Date.now();
       const snoozes = readSnoozes();

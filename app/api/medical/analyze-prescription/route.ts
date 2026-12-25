@@ -76,8 +76,9 @@ Return strictly valid JSON:
 }`;
     } else {
       prompt = `You are an expert Indian medical prescription (डॉक्टर का पर्चा) reader.
-Read the handwritten or printed doctor's prescription carefully and extract all medicines cleanly in Hindi + English so a family can set meal-based alarms.
-Use Indian prescription conventions: OD = 1 time (morning), BD = 2 times (morning + night), TDS = 3 times (morning + afternoon + night), HS = night, AC / खाली पेट = before_meal, PC / खाने के बाद = after_meal.
+Read the handwritten or printed doctor's prescription carefully and extract EVERY medicine (even if 10-15 items) cleanly in Hindi + English so a family can set meal-based alarms.
+Use Indian prescription conventions: OD = 1 time (morning), BD = 2 times (morning + night), TDS = 3 times (morning + afternoon + night), QID = 3+1 custom, HS = night, SOS = conditional/later, AC / खाली पेट = before_meal, PC / खाने के बाद = after_meal.
+If any medicine says "after X days", "when needed", "SOS", "on fever/pain", "after completing another course", mark startTiming = "later" and write the reason in startCondition in simple Hindi.
 Return strictly valid JSON:
 {
   "doctorName": "डॉक्टर का नाम (if visible)",
@@ -90,7 +91,9 @@ Return strictly valid JSON:
       "scheduleSlots": ["morning", "afternoon", "night"],
       "purpose": "इस गोली का कारण हिंदी में (e.g. इंफेक्शन ठीक करने के लिए)",
       "reasonDetail": "सरल हिंदी निर्देश (e.g. 5 दिन तक पूरा कोर्स लें)",
-      "totalPills": 10
+      "totalPills": 10,
+      "startTiming": "immediate" | "later",
+      "startCondition": "यदि बाद में या ज़रूरत पर शुरू करनी हो (e.g. बुखार होने पर / 5 दिन बाद), वरना खाली string"
     }
   ]
 }`;

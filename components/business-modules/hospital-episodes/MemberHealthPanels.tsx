@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   Pill, TestTube2, Plus, Eye, Trash2, CheckCircle2, Clock, Edit3, X,
-  User, Calendar, BellRing, PhoneCall, Printer, Settings2, Volume2, Utensils, Sparkles, Loader2
+  User, Calendar, BellRing, PhoneCall, Printer, Settings2, Volume2, Utensils, Sparkles, Loader2, Play
 } from 'lucide-react';
 import { Mono } from '@/components/ui/Mono';
 import { Member } from '@/types';
@@ -111,6 +111,9 @@ export function MemberHealthPanels({
   const [medRemainingPills, setMedRemainingPills] = useState<number | ''>(10);
   const [medAlertMode, setMedAlertMode] = useState<MedicineAlertMode>('both');
   const [medAlarmEnabled, setMedAlarmEnabled] = useState(true);
+  const [medStatus, setMedStatus] = useState<'active' | 'later' | 'stopped'>('active');
+  const [medStartCondition, setMedStartCondition] = useState('');
+  const [medStatusFilter, setMedStatusFilter] = useState<'all' | 'active' | 'later' | 'stopped'>('all');
   const [medNotes, setMedNotes] = useState('');
   const [medAttachment, setMedAttachment] = useState<StoredMediaAttachment | undefined>(undefined);
   const [aiRxLoading, setAiRxLoading] = useState(false);
@@ -174,6 +177,8 @@ export function MemberHealthPanels({
       setMedRemainingPills(existing.remainingPills ?? '');
       setMedAlertMode(existing.alertMode || timetable.defaultMode || 'both');
       setMedAlarmEnabled(existing.alarmEnabled !== false);
+      setMedStatus(existing.status || 'active');
+      setMedStartCondition(existing.startCondition || '');
       setMedNotes(existing.notes || '');
       setMedAttachment(existing.prescriptionAttachment);
     } else {
@@ -200,6 +205,8 @@ export function MemberHealthPanels({
       setMedRemainingPills(10);
       setMedAlertMode(timetable.defaultMode || 'both');
       setMedAlarmEnabled(true);
+      setMedStatus('active');
+      setMedStartCondition('');
       setMedNotes('');
       setMedAttachment(undefined);
     }
@@ -227,6 +234,13 @@ export function MemberHealthPanels({
     setMedPurpose(item.purpose || defaultPurpose || '');
     setMedReasonDetail(item.reasonDetail || '');
     if (doc) setMedDoctor(doc);
+    if (item.startTiming === 'later') {
+      setMedStatus('later');
+      setMedStartCondition(item.startCondition || '');
+    } else {
+      setMedStatus('active');
+      setMedStartCondition('');
+    }
     if (item.totalPills) {
       setMedTotalPills(Number(item.totalPills));
       setMedRemainingPills(Number(item.totalPills));
@@ -254,15 +268,23 @@ export function MemberHealthPanels({
       if (list.length === 0) {
         throw new Error('पर्चे में दवाई स्पष्ट नहीं मिली — कृपया मैनुअल रूप से भरें।');
       }
+      const todayIso = new Date().toISOString().split('T')[0];
+      const enrichedList = list.map((item: any) => ({
+        ...item,
+        selected: true,
+        startTiming: item.startTiming === 'later' ? 'later' : 'immediate',
+        startDate: todayIso,
+        startCondition: item.startCondition || '',
+      }));
       const doc = json.data?.doctorName || '';
       const mainPurpose = json.data?.purpose || '';
       setAiRxDoctor(doc);
       setAiRxPurpose(mainPurpose);
-      if (list.length === 1) {
-        applySingleAiMedToForm(list[0], doc, mainPurpose);
+      if (enrichedList.length === 1) {
+        applySingleAiMedToForm(enrichedList[0], doc, mainPurpose);
       } else {
-        setAiParsedMeds(list);
-        applySingleAiMedToForm(list[0], doc, mainPurpose);
+        setAiParsedMeds(enrichedList);
+        applySingleAiMedToForm(enrichedList[0], doc, mainPurpose);
       }
     } catch (e: any) {
       setAiRxError(e?.message || 'AI विश्लेषण असफल रहा — कृपया मैनुअल भरें।');
@@ -273,10 +295,15 @@ export function MemberHealthPanels({
 
   const handleSaveAllAiParsedMeds = () => {
     if (!aiParsedMeds || aiParsedMeds.length === 0) return;
+    const chosen = aiParsedMeds.filter((x) => x.selected !== false);
+    if (chosen.length === 0) {
+      alert('कृपया कम से कम 1 दवाई चुनें।');
+      return;
+    }
     const memberObj = members.find((m) => m.name === medMemberName);
     const linkedEp = episodes.find((ep) => ep.id === medEpisodeId);
 
-    aiParsedMeds.forEach((item, idx) => {
+    chosen.forEach((item, idx) => {
       const slots: MedicineSlotKey[] =
         Array.isArray(item.scheduleSlots) && item.scheduleSlots.length > 0
           ? item.scheduleSlots.filter((s: string) => ['morning', 'afternoon', 'night', 'custom'].includes(s))
@@ -287,6 +314,7 @@ export function MemberHealthPanels({
           : 'after_meal';
       const qty = item.doseQty || '1 गोली';
       const pillsNum = item.totalPills ? Number(item.totalPills) : 10;
+      const isLater = item.startTiming === 'later';
 
       onSaveMedicine({
         id: `med-${Date.now()}-${idx}`,
@@ -302,12 +330,13 @@ export function MemberHealthPanels({
         purpose: item.purpose || aiRxPurpose || 'इलाज / रिकवरी',
         reasonDetail: item.reasonDetail || undefined,
         prescribedBy: aiRxDoctor || medDoctor || undefined,
-        startDate: medStartDate,
+        startDate: item.startDate || medStartDate,
+        startCondition: isLater ? (item.startCondition || 'बाद में / ज़रूरत होने पर शुरू करें') : undefined,
         totalPills: pillsNum,
         remainingPills: pillsNum,
         alertMode: medAlertMode,
         alarmEnabled: medAlarmEnabled,
-        status: 'active',
+        status: isLater ? 'later' : 'active',
         prescriptionAttachment: medAttachment,
       });
     });
@@ -404,12 +433,13 @@ export function MemberHealthPanels({
       reasonDetail: medReasonDetail.trim() || undefined,
       prescribedBy: medDoctor.trim() || undefined,
       startDate: medStartDate,
+      startCondition: medStatus === 'later' ? (medStartCondition.trim() || 'बाद में / ज़रूरत होने पर शुरू करें') : undefined,
       totalPills: medTotalPills !== '' ? Number(medTotalPills) : undefined,
       remainingPills: medRemainingPills !== '' ? Number(medRemainingPills) : undefined,
       alertMode: medAlertMode,
       alarmEnabled: medAlarmEnabled,
       takenHistory: existing?.takenHistory,
-      status: existing?.status || 'active',
+      status: medStatus,
       notes: medNotes.trim() || undefined,
       prescriptionAttachment: medAttachment,
     });
@@ -645,21 +675,59 @@ export function MemberHealthPanels({
             </button>
           </div>
 
-          {visibleMedicines.length === 0 ? (
+          {visibleMedicines.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-[11px] font-bold">
+              {(
+                [
+                  { k: 'all', label: `सभी (${visibleMedicines.length})` },
+                  {
+                    k: 'active',
+                    label: `🟢 अभी चालू (${visibleMedicines.filter((m) => m.status === 'active').length})`,
+                  },
+                  {
+                    k: 'later',
+                    label: `⏳ बाद में शुरू (${visibleMedicines.filter((m) => m.status === 'later').length})`,
+                  },
+                  {
+                    k: 'stopped',
+                    label: `⛔ बंद (${visibleMedicines.filter((m) => m.status === 'stopped').length})`,
+                  },
+                ] as { k: 'all' | 'active' | 'later' | 'stopped'; label: string }[]
+              ).map((tab) => (
+                <button
+                  key={tab.k}
+                  type="button"
+                  onClick={() => setMedStatusFilter(tab.k)}
+                  className={`px-2.5 py-1 rounded-xl border cursor-pointer ${
+                    medStatusFilter === tab.k
+                      ? 'bg-navy text-gold border-navy'
+                      : 'bg-paper-dim/30 text-ink-muted border-paper-dim'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {visibleMedicines.filter((m) => (medStatusFilter === 'all' ? true : m.status === medStatusFilter)).length === 0 ? (
             <div className="text-center py-8 text-xs text-ink-muted bg-paper-dim/20 rounded-xl border border-dashed border-paper-dim">
               {selectedMemberName === 'ALL'
-                ? 'अभी किसी सदस्य की डिस्चार्ज या नियमित दवाई दर्ज नहीं है।'
-                : `${selectedMemberName} के लिए कोई दवाई दर्ज नहीं है।`}
+                ? 'इस श्रेणी में कोई दवाई दर्ज नहीं है।'
+                : `${selectedMemberName} के लिए इस श्रेणी में कोई दवाई दर्ज नहीं है।`}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {visibleMedicines.map((med) => {
+              {visibleMedicines
+                .filter((m) => (medStatusFilter === 'all' ? true : m.status === medStatusFilter))
+                .map((med) => {
                 const slots =
                   med.scheduleSlots && med.scheduleSlots.length > 0
                     ? med.scheduleSlots
                     : (['morning', 'night'] as MedicineSlotKey[]);
                 const todayStr = new Date().toISOString().split('T')[0];
                 const takenCountToday = (med.takenHistory?.[todayStr] || []).length;
+                const isFutureScheduled = med.status === 'active' && med.startDate > todayStr;
 
                 return (
                   <div
@@ -667,6 +735,8 @@ export function MemberHealthPanels({
                     className={`p-3 rounded-xl border space-y-2 transition-all ${
                       med.status === 'active'
                         ? 'bg-paper border-emerald-500/30 shadow-2xs'
+                        : med.status === 'later'
+                        ? 'bg-amber-500/5 border-amber-500/40 shadow-2xs'
                         : 'bg-paper-dim/30 border-paper-dim opacity-70'
                     }`}
                   >
@@ -676,6 +746,16 @@ export function MemberHealthPanels({
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-navy/10 text-ink flex items-center gap-1">
                             <User size={10} /> {med.memberName}
                           </span>
+                          {med.status === 'later' && (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-800">
+                              ⏳ बाद में शुरू करें (Hold)
+                            </span>
+                          )}
+                          {isFutureScheduled && (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700">
+                              📅 {med.startDate} से चालू होगी
+                            </span>
+                          )}
                           <span
                             className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                               med.mealRelation === 'before_meal'
@@ -761,13 +841,35 @@ export function MemberHealthPanels({
                       </div>
                     </div>
 
+                    {med.startCondition && med.status === 'later' && (
+                      <p className="text-[11px] font-semibold text-amber-800 bg-amber-500/15 px-2 py-1 rounded-lg">
+                        ⏳ शर्त/कब शुरू करें: {med.startCondition}
+                      </p>
+                    )}
+
                     {med.notes && (
                       <p className="text-[11px] text-ink-muted bg-paper-dim/30 p-2 rounded-lg">{med.notes}</p>
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-paper-dim/50">
-                      <div className="flex items-center gap-2">
-                        {med.status === 'active' && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {med.status === 'later' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSaveMedicine({
+                                ...med,
+                                status: 'active',
+                                startDate: new Date().toISOString().split('T')[0],
+                                alarmEnabled: true,
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 cursor-pointer flex items-center gap-1 shadow-xs"
+                          >
+                            <Play size={11} /> आज से शुरू करें (अलार्म चालू)
+                          </button>
+                        )}
+                        {med.status === 'active' && !isFutureScheduled && (
                           <button
                             type="button"
                             onClick={() => handleQuickTakeDose(med)}
@@ -776,13 +878,23 @@ export function MemberHealthPanels({
                             <CheckCircle2 size={11} /> गोली खा ली {takenCountToday > 0 ? `(आज ${takenCountToday})` : ''}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => onToggleMedicineStatus(med.id)}
-                          className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
-                        >
-                          {med.status === 'active' ? 'बंद करें' : 'फिर चालू करें'}
-                        </button>
+                        {med.status !== 'later' ? (
+                          <button
+                            type="button"
+                            onClick={() => onToggleMedicineStatus(med.id)}
+                            className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                          >
+                            {med.status === 'active' ? 'बंद करें' : 'फिर चालू करें'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onSaveMedicine({ ...med, status: 'stopped' })}
+                            className="text-[10px] font-bold text-ink-muted hover:underline cursor-pointer"
+                          >
+                            बंद रखें
+                          </button>
+                        )}
                       </div>
 
                       {med.prescriptionAttachment && (
@@ -1045,6 +1157,65 @@ export function MemberHealthPanels({
                   </div>
                 </div>
 
+                {/* Start Now vs Start Later / Future Date Option */}
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+                  <label className="block text-[11px] font-bold text-ink">
+                    ⏳ यह दवाई कब से शुरू करनी है?
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5 text-[10px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setMedStatus('active')}
+                      className={`py-1.5 px-2 rounded-lg border cursor-pointer ${
+                        medStatus === 'active'
+                          ? 'bg-emerald-600 text-white border-emerald-700'
+                          : 'bg-paper text-ink-muted border-paper-dim'
+                      }`}
+                    >
+                      🟢 तुरंत / तारीख से चालू
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMedStatus('later')}
+                      className={`py-1.5 px-2 rounded-lg border cursor-pointer ${
+                        medStatus === 'later'
+                          ? 'bg-amber-500 text-navy border-amber-600'
+                          : 'bg-paper text-ink-muted border-paper-dim'
+                      }`}
+                    >
+                      ⏳ बाद में शुरू करें (Hold)
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-ink-muted font-bold mb-1">
+                        शुरू होने की तारीख (आगे की तारीख चुनने पर तब तक अलार्म नहीं बजेगा)
+                      </label>
+                      <input
+                        type="date"
+                        value={medStartDate}
+                        onChange={(e) => setMedStartDate(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim"
+                      />
+                    </div>
+                    {medStatus === 'later' && (
+                      <div>
+                        <label className="block text-[10px] text-ink-muted font-bold mb-1">
+                          कब शुरू करना है? (शर्त लिखें)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="उदा. 5 दिन बाद / दर्द या बुखार होने पर"
+                          value={medStartCondition}
+                          onChange={(e) => setMedStartCondition(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
                 <label className="flex items-center gap-2 cursor-pointer text-[11px] font-bold text-ink">
                   <input
                     type="checkbox"
@@ -1052,7 +1223,7 @@ export function MemberHealthPanels({
                     onChange={(e) => setMedAlarmEnabled(e.target.checked)}
                     className="rounded text-gold"
                   />
-                  <span>इस दवाई के समय पर रिंग अलार्म / AI कॉल चालू रखें</span>
+                  <span>चालू होने पर समय पर रिंग अलार्म / AI कॉल बजाएं</span>
                 </label>
 
                 <AttachmentPicker
@@ -1092,35 +1263,97 @@ export function MemberHealthPanels({
                     )}
 
                     {aiParsedMeds && aiParsedMeds.length > 1 && (
-                      <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-bold text-emerald-800">
-                            ✨ पर्चे में {aiParsedMeds.length} दवाइयाँ मिलीं:
-                          </span>
+                      <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="text-[11px] font-bold text-emerald-800 block">
+                              ✨ पर्चे में {aiParsedMeds.length} दवाइयाँ मिलीं — चुनें कौन अभी चालू करनी है व कौन बाद में:
+                            </span>
+                          </div>
                           <button
                             type="button"
                             onClick={handleSaveAllAiParsedMeds}
                             className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer hover:bg-emerald-700"
                           >
-                            ✅ सभी {aiParsedMeds.length} एक साथ सेव करें
+                            ✅ चुनी हुई ({aiParsedMeds.filter((x) => x.selected !== false).length}) एक साथ सेव करें
                           </button>
                         </div>
-                        <div className="space-y-1 max-h-28 overflow-y-auto">
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
                           {aiParsedMeds.map((pm, i) => (
                             <div
                               key={i}
-                              className="flex items-center justify-between gap-2 text-[10px] bg-paper px-2 py-1 rounded border border-paper-dim"
+                              className="p-2 rounded-lg bg-paper border border-paper-dim space-y-1.5 text-[10px]"
                             >
-                              <span className="truncate font-semibold">
-                                {i + 1}. {pm.medicineName} ({getMealRelationHindi(pm.mealRelation)})
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => applySingleAiMedToForm(pm, aiRxDoctor, aiRxPurpose)}
-                                className="text-blue-600 font-bold shrink-0 cursor-pointer"
-                              >
-                                फॉर्म में भरें
-                              </button>
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="flex items-center gap-1.5 min-w-0 flex-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={pm.selected !== false}
+                                    onChange={(e) => {
+                                      const next = [...aiParsedMeds];
+                                      next[i] = { ...next[i], selected: e.target.checked };
+                                      setAiParsedMeds(next);
+                                    }}
+                                    className="rounded text-emerald-600"
+                                  />
+                                  <span className="truncate font-bold text-ink">
+                                    {i + 1}. {pm.medicineName} ({getMealRelationHindi(pm.mealRelation)})
+                                  </span>
+                                </label>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = [...aiParsedMeds];
+                                      next[i] = {
+                                        ...next[i],
+                                        startTiming: next[i].startTiming === 'later' ? 'immediate' : 'later',
+                                      };
+                                      setAiParsedMeds(next);
+                                    }}
+                                    className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                                      pm.startTiming === 'later'
+                                        ? 'bg-amber-500/20 text-amber-800 border border-amber-500/40'
+                                        : 'bg-emerald-500/15 text-emerald-700 border border-emerald-500/30'
+                                    }`}
+                                  >
+                                    {pm.startTiming === 'later' ? '⏳ बाद में शुरू' : '🟢 अभी से चालू'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => applySingleAiMedToForm(pm, aiRxDoctor, aiRxPurpose)}
+                                    className="text-blue-600 font-bold cursor-pointer px-1"
+                                  >
+                                    एडिट
+                                  </button>
+                                </div>
+                              </div>
+
+                              {pm.startTiming === 'later' && (
+                                <div className="grid grid-cols-2 gap-1.5 pl-5">
+                                  <input
+                                    type="date"
+                                    value={pm.startDate || medStartDate}
+                                    onChange={(e) => {
+                                      const next = [...aiParsedMeds];
+                                      next[i] = { ...next[i], startDate: e.target.value };
+                                      setAiParsedMeds(next);
+                                    }}
+                                    className="px-1.5 py-0.5 rounded border border-paper-dim bg-paper text-[10px]"
+                                  />
+                                  <input
+                                    type="text"
+                                    placeholder="शर्त (उदा. 5 दिन बाद)"
+                                    value={pm.startCondition || ''}
+                                    onChange={(e) => {
+                                      const next = [...aiParsedMeds];
+                                      next[i] = { ...next[i], startCondition: e.target.value };
+                                      setAiParsedMeds(next);
+                                    }}
+                                    className="px-1.5 py-0.5 rounded border border-paper-dim bg-paper text-[10px]"
+                                  />
+                                </div>
+                              )}
                             </div>
                           ))}
                         </div>

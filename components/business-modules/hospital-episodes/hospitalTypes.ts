@@ -185,13 +185,14 @@ export interface RegularMedicine {
   reasonDetail?: string; // डॉक्टर के विस्तृत निर्देश व कारण
   prescribedBy?: string;
   startDate: string;
+  startCondition?: string; // उदा. "5 दिन बाद", "बुखार या दर्द होने पर"
   durationDays?: number;
   totalPills?: number;
   remainingPills?: number;
   alertMode?: MedicineAlertMode;
   alarmEnabled?: boolean;
   takenHistory?: Record<string, string[]>; // { "YYYY-MM-DD": ["morning", "afternoon"] }
-  status: 'active' | 'stopped';
+  status: 'active' | 'later' | 'stopped';
   notes?: string;
   prescriptionAttachment?: StoredMediaAttachment;
 }
@@ -490,7 +491,13 @@ export function printMedicineDischargeReport(
               ? `<strong>${m.remainingPills}</strong>${m.totalPills ? ` / ${m.totalPills}` : ''} शेष`
               : '-'
           }</td>
-          <td>${m.prescribedBy || '-'}<br/><small>${m.status === 'active' ? '🟢 चालू' : '⏸️ बंद'}</small></td>
+          <td>${m.prescribedBy || '-'}<br/><small>${
+            m.status === 'active'
+              ? '🟢 चालू'
+              : m.status === 'later'
+              ? `⏳ बाद में (${m.startCondition || m.startDate})`
+              : '⏸️ बंद'
+          }</small></td>
         </tr>
       `;
     })
