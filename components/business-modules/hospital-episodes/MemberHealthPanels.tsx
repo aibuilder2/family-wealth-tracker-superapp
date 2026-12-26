@@ -663,7 +663,7 @@ export function MemberHealthPanels({
                 </span>
               </h3>
               <p className="text-[11px] text-ink-muted">
-                खाने से पहले या बाद की हर गोली, कारण, बची गोलियाँ और अपने आप कॉल/अलार्म रिमाइंडर
+                बिना अस्पताल भर्ती वाली घर की पहले से चल रही दवाइयाँ (BP, शुगर, थायरॉयड आदि) व डिस्चार्ज दवाइयाँ — सब यहीं से अलार्म सहित जोड़ें
               </p>
             </div>
             <button
@@ -959,7 +959,7 @@ export function MemberHealthPanels({
                         onChange={(e) => setMedEpisodeId(e.target.value)}
                         className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
                       >
-                        <option value="">सामान्य / रोजाना की दवाई</option>
+                        <option value="">🏠 सामान्य / बिना अस्पताल भर्ती की दवाई (पहले से चालू)</option>
                         {episodes.map((ep) => (
                           <option key={ep.id} value={ep.id}>
                             🏥 {ep.title} ({ep.patientName})

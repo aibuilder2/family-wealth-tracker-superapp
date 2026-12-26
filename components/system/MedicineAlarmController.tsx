@@ -24,6 +24,7 @@ interface SnoozeEntry {
   triggerAt: number;
   medIds: string[];
   mode: MedicineAlertMode;
+  missedCount?: number;
 }
 
 interface ActiveRingPayload {
@@ -35,6 +36,7 @@ interface ActiveRingPayload {
   mode: MedicineAlertMode;
   medicines: RegularMedicine[];
   isSnoozeRetry?: boolean;
+  missedCount?: number;
 }
 
 function getTodayDateStr() {
@@ -240,9 +242,11 @@ export function MedicineAlarmController() {
   const [isListeningVoice, setIsListeningVoice] = useState(false);
   const [heardText, setHeardText] = useState('');
   const ringIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const missTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const webRecogRef = useRef<any>(null);
   const autoListenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const callInteractedRef = useRef(false);
 
   const stopVoiceListening = () => {
     if (autoListenTimerRef.current) {
@@ -263,6 +267,10 @@ export function MedicineAlarmController() {
 
   const stopRingSound = () => {
     stopVoiceListening();
+    if (missTimeoutRef.current) {
+      clearTimeout(missTimeoutRef.current);
+      missTimeoutRef.current = null;
+    }
     if (ringIntervalRef.current) {
       clearInterval(ringIntervalRef.current);
       ringIntervalRef.current = null;
@@ -334,6 +342,7 @@ export function MedicineAlarmController() {
 
   const startRinging = (payload: ActiveRingPayload) => {
     stopRingSound();
+    callInteractedRef.current = false;
     setActiveRing(payload);
     setCallAnswered(payload.mode === 'alarm');
     const settings = readSettings();
@@ -349,6 +358,44 @@ export function MedicineAlarmController() {
         speakAlertHindi(buildHindiVoiceScript(payload));
       }, 1300);
     }
+
+    // Auto-stop after 45s if nobody answers -> schedule missed-call retry 10 min later (max 2 retries)
+    missTimeoutRef.current = setTimeout(() => {
+      if (callInteractedRef.current) {
+        // Already picked up or interacting -> just stop ringtone loops cleanly
+        if (ringIntervalRef.current) {
+          clearInterval(ringIntervalRef.current);
+          ringIntervalRef.current = null;
+        }
+        return;
+      }
+      stopRingSound();
+      setActiveRing(null);
+
+      const currentMissCount = payload.missedCount || 0;
+      if (!payload.key.startsWith('test::') && currentMissCount < 2) {
+        const retryAt = Date.now() + 10 * 60 * 1000;
+        const snoozeKey = `${payload.memberName}::${payload.slotKey}`;
+        const snoozes = readSnoozes().filter((s) => s.key !== snoozeKey);
+        snoozes.push({
+          key: snoozeKey,
+          memberName: payload.memberName,
+          slotKey: payload.slotKey,
+          triggerAt: retryAt,
+          medIds: payload.medicines.map((m) => m.id),
+          mode: payload.mode,
+          missedCount: currentMissCount + 1,
+        });
+        localStorage.setItem(SNOOZE_KEY, JSON.stringify(snoozes));
+        window.dispatchEvent(new Event('fwa-medicine-updated'));
+        setToastMsg(
+          `📵 कॉल रिसीव नहीं हुआ — रिंग रोक दी गई। 10 मिनट बाद दोबारा कॉल आएगा (${currentMissCount + 1}/2)।`
+        );
+      } else {
+        setToastMsg('📵 दवाई रिमाइंडर रिंग समाप्त हो गई। कृपया याद से अपनी दवाई ले लें।');
+      }
+      setTimeout(() => setToastMsg(null), 6000);
+    }, 45000);
   };
 
   useEffect(() => {
@@ -389,6 +436,7 @@ export function MedicineAlarmController() {
             mode: dueSnooze.mode,
             medicines: matchingMeds,
             isSnoozeRetry: true,
+            missedCount: dueSnooze.missedCount || 0,
           });
           return;
         }
@@ -512,6 +560,7 @@ export function MedicineAlarmController() {
   }, []);
 
   const startVoiceReplyListen = () => {
+    callInteractedRef.current = true;
     if (ringIntervalRef.current) {
       clearInterval(ringIntervalRef.current);
       ringIntervalRef.current = null;
@@ -607,6 +656,7 @@ export function MedicineAlarmController() {
   });
 
   const handleAnswerCall = () => {
+    callInteractedRef.current = true;
     setCallAnswered(true);
     if (ringIntervalRef.current) {
       clearInterval(ringIntervalRef.current);
@@ -738,6 +788,11 @@ export function MedicineAlarmController() {
               <p className="text-xs text-gold-soft">
                 {activeRing.slotLabel} • समय: {activeRing.timeStr}
               </p>
+              {!callAnswered && (
+                <p className="text-[10px] text-paper/70">
+                  🔔 न उठाने पर 45 सेकंड में रिंग अपने-आप रुक जाएगी व 10 मिनट बाद फिर बजेगी
+                </p>
+              )}
 
               <div className="flex justify-center gap-2 pt-1">
                 {!callAnswered && activeRing.mode !== 'alarm' ? (
