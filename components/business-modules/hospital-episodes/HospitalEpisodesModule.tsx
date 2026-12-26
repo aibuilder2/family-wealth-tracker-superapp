@@ -1184,18 +1184,25 @@ export function HospitalEpisodesModule() {
           medicines={medicines}
           routineTests={routineTests}
           onSaveMedicine={(med) => {
+            const stamped = { ...med, updatedAt: med.updatedAt || Date.now() };
             setMedicines((prev) =>
-              prev.some((m) => m.id === med.id) ? prev.map((m) => (m.id === med.id ? med : m)) : [med, ...prev]
+              prev.some((m) => m.id === stamped.id)
+                ? prev.map((m) => (m.id === stamped.id ? stamped : m))
+                : [stamped, ...prev]
             );
             setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
           }}
           onToggleMedicineStatus={(id) => {
+            const now = Date.now();
             setMedicines((prev) =>
-              prev.map((m) => (m.id === id ? { ...m, status: m.status === 'active' ? 'stopped' : 'active' } : m))
+              prev.map((m) =>
+                m.id === id ? { ...m, status: m.status === 'active' ? 'stopped' : 'active', updatedAt: now } : m
+              )
             );
             setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
           }}
           onDeleteMedicine={(id) => {
+            markSyncIdsDeleted([id]);
             setMedicines((prev) => prev.filter((m) => m.id !== id));
             setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
           }}

@@ -3,13 +3,15 @@
 import React, { useState, useEffect } from 'react';
 import {
   Pill, TestTube2, Plus, Eye, Trash2, CheckCircle2, Clock, Edit3, X,
-  User, Calendar, BellRing, PhoneCall, Printer, Settings2, Volume2, Utensils, Sparkles, Loader2, Play
+  User, Calendar, BellRing, BellOff, PhoneCall, Printer, Settings2, Volume2, Utensils,
+  Sparkles, Loader2, Play, Minus, AlertTriangle, Users
 } from 'lucide-react';
 import { Mono } from '@/components/ui/Mono';
 import { Member } from '@/types';
 import { StoredMediaAttachment, getAttachmentDataUrl } from '@/lib/utils/mediaStorage';
 import {
   DEFAULT_TIMETABLE_SETTINGS,
+  DoseEventStatus,
   HospitalEpisode,
   MealRelation,
   MedicineAlertMode,
@@ -19,6 +21,7 @@ import {
   MemberRoutineTest,
   PaidByType,
   SettlementStatus,
+  getLocalTodayDateStr,
   getMealRelationHindi,
   printMedicineDischargeReport,
 } from './hospitalTypes';
@@ -114,6 +117,10 @@ export function MemberHealthPanels({
   const [medStatus, setMedStatus] = useState<'active' | 'later' | 'stopped'>('active');
   const [medStartCondition, setMedStartCondition] = useState('');
   const [medStatusFilter, setMedStatusFilter] = useState<'all' | 'active' | 'later' | 'stopped'>('all');
+  const [adherenceDate, setAdherenceDate] = useState<string>(() => getLocalTodayDateStr());
+  const [isTrackerExpanded, setIsTrackerExpanded] = useState(true);
+  const [editingStockMedId, setEditingStockMedId] = useState<string | null>(null);
+  const [editingStockVal, setEditingStockVal] = useState<string>('');
   const [medNotes, setMedNotes] = useState('');
   const [medAttachment, setMedAttachment] = useState<StoredMediaAttachment | undefined>(undefined);
   const [aiRxLoading, setAiRxLoading] = useState(false);
@@ -440,28 +447,140 @@ export function MemberHealthPanels({
       alarmEnabled: medAlarmEnabled,
       takenHistory: existing?.takenHistory,
       status: medStatus,
+      doseLogs: existing?.doseLogs,
+      updatedAt: Date.now(),
       notes: medNotes.trim() || undefined,
       prescriptionAttachment: medAttachment,
     });
     setIsMedModalOpen(false);
   };
 
-  const handleQuickTakeDose = (med: RegularMedicine) => {
-    const todayStr = new Date().toISOString().split('T')[0];
-    const nextRem =
-      typeof med.remainingPills === 'number' ? Math.max(0, med.remainingPills - 1) : undefined;
+  const clearPendingSlotSnooze = (memberName: string, slotKey: MedicineSlotKey) => {
+    try {
+      const raw = localStorage.getItem('fwa_medicine_snoozes_v1');
+      if (!raw) return;
+      const list = JSON.parse(raw);
+      if (!Array.isArray(list)) return;
+      const filtered = list.filter((s: any) => s?.key !== `${memberName}::${slotKey}`);
+      localStorage.setItem('fwa_medicine_snoozes_v1', JSON.stringify(filtered));
+    } catch {}
+  };
+
+  const getSlotStatusForDate = (
+    med: RegularMedicine,
+    slotKey: MedicineSlotKey,
+    dateStr: string
+  ): { status: DoseEventStatus | 'pending'; time?: string; note?: string } => {
+    const log = med.doseLogs?.[dateStr]?.[slotKey];
+    if (log?.status) return { status: log.status, time: log.time, note: log.note };
+    if ((med.takenHistory?.[dateStr] || []).includes(slotKey)) {
+      return { status: 'taken' };
+    }
+    return { status: 'pending' };
+  };
+
+  const handleSetSlotStatus = (
+    med: RegularMedicine,
+    slotKey: MedicineSlotKey,
+    targetStatus: 'taken' | 'skipped' | 'reset',
+    dateStr: string = getLocalTodayDateStr()
+  ) => {
+    const now = new Date();
+    const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const nowMs = Date.now();
     const prevHist = med.takenHistory || {};
-    const prevToday = prevHist[todayStr] || [];
-    const hr = new Date().getHours();
-    const currentSlot: MedicineSlotKey = hr < 12 ? 'morning' : hr < 17 ? 'afternoon' : 'night';
+    const prevDayList = prevHist[dateStr] || [];
+    const wasTaken = prevDayList.includes(slotKey);
+
+    const prevLogs = med.doseLogs || {};
+    const prevDayLogs = { ...(prevLogs[dateStr] || {}) };
+
+    let nextRem = med.remainingPills;
+    let nextDayList = prevDayList;
+
+    if (targetStatus === 'taken') {
+      if (!wasTaken) {
+        nextDayList = [...prevDayList, slotKey];
+        if (typeof nextRem === 'number') nextRem = Math.max(0, nextRem - 1);
+      }
+      prevDayLogs[slotKey] = {
+        status: 'taken',
+        time: nowHHMM,
+        updatedAt: nowMs,
+        note: 'मैनुअल / समय से पहले दर्ज',
+      };
+      if (dateStr === getLocalTodayDateStr()) {
+        clearPendingSlotSnooze(med.memberName, slotKey);
+      }
+    } else if (targetStatus === 'skipped') {
+      if (wasTaken) {
+        nextDayList = prevDayList.filter((s) => s !== slotKey);
+        if (typeof nextRem === 'number') nextRem = nextRem + 1;
+      }
+      prevDayLogs[slotKey] = {
+        status: 'skipped',
+        time: nowHHMM,
+        updatedAt: nowMs,
+        note: 'आज का रिमाइंडर बंद / स्किप',
+      };
+      if (dateStr === getLocalTodayDateStr()) {
+        clearPendingSlotSnooze(med.memberName, slotKey);
+      }
+    } else {
+      // reset back to pending
+      if (wasTaken) {
+        nextDayList = prevDayList.filter((s) => s !== slotKey);
+        if (typeof nextRem === 'number') nextRem = nextRem + 1;
+      }
+      delete prevDayLogs[slotKey];
+    }
+
     onSaveMedicine({
       ...med,
       remainingPills: nextRem,
       takenHistory: {
         ...prevHist,
-        [todayStr]: prevToday.includes(currentSlot) ? prevToday : [...prevToday, currentSlot],
+        [dateStr]: nextDayList,
       },
+      doseLogs: {
+        ...prevLogs,
+        [dateStr]: prevDayLogs,
+      },
+      updatedAt: nowMs,
     });
+    window.dispatchEvent(new Event('fwa-local-data-changed'));
+  };
+
+  const handleAdjustRemainingPills = (
+    med: RegularMedicine,
+    delta: number | null,
+    exactVal?: number
+  ) => {
+    const base = typeof med.remainingPills === 'number' ? med.remainingPills : 0;
+    const nextVal = Math.max(
+      0,
+      exactVal !== undefined && !isNaN(exactVal) ? Math.round(exactVal) : base + (delta || 0)
+    );
+    onSaveMedicine({
+      ...med,
+      remainingPills: nextVal,
+      updatedAt: Date.now(),
+    });
+    window.dispatchEvent(new Event('fwa-local-data-changed'));
+  };
+
+  const handleQuickTakeDose = (med: RegularMedicine) => {
+    const todayStr = getLocalTodayDateStr();
+    const slots =
+      med.scheduleSlots && med.scheduleSlots.length > 0
+        ? med.scheduleSlots
+        : (['morning', 'night'] as MedicineSlotKey[]);
+    // Prefer first still-pending slot today; fall back to current time slot
+    const hr = new Date().getHours();
+    const timeSlot: MedicineSlotKey = hr < 12 ? 'morning' : hr < 17 ? 'afternoon' : 'night';
+    const nextPending =
+      slots.find((s) => getSlotStatusForDate(med, s, todayStr).status === 'pending') || timeSlot;
+    handleSetSlotStatus(med, nextPending, 'taken', todayStr);
   };
 
   const openAddRoutineTest = () => {
@@ -538,6 +657,54 @@ export function MemberHealthPanels({
 
   if (mode === 'medicines') {
     const memberDisplayLabel = selectedMemberName === 'ALL' ? 'सभी परिवार सदस्य' : selectedMemberName;
+    const todayLocalStr = getLocalTodayDateStr();
+    const yesterdayDt = new Date();
+    yesterdayDt.setDate(yesterdayDt.getDate() - 1);
+    const yesterdayLocalStr = `${yesterdayDt.getFullYear()}-${String(yesterdayDt.getMonth() + 1).padStart(2, '0')}-${String(yesterdayDt.getDate()).padStart(2, '0')}`;
+
+    const activeDueForDate = visibleMedicines.filter(
+      (m) => m.status === 'active' && (!m.startDate || m.startDate <= adherenceDate)
+    );
+
+    let totalSlotsCount = 0;
+    let takenSlotsCount = 0;
+    let cutOrMissedCount = 0;
+    let pendingSlotsCount = 0;
+
+    activeDueForDate.forEach((med) => {
+      const mSlots =
+        med.scheduleSlots && med.scheduleSlots.length > 0
+          ? med.scheduleSlots
+          : (['morning', 'night'] as MedicineSlotKey[]);
+      mSlots.forEach((sk) => {
+        totalSlotsCount++;
+        const st = getSlotStatusForDate(med, sk, adherenceDate).status;
+        if (st === 'taken') takenSlotsCount++;
+        else if (st === 'cut' || st === 'missed') cutOrMissedCount++;
+        else if (st !== 'skipped') pendingSlotsCount++;
+      });
+    });
+
+    const lowStockMeds = visibleMedicines.filter(
+      (m) => m.status === 'active' && typeof m.remainingPills === 'number' && m.remainingPills <= 3
+    );
+
+    // Group active medicines by family member for Parents / Family Check Tracker
+    const memberNamesForTracker = Array.from(
+      new Set(activeDueForDate.map((m) => m.memberName))
+    );
+
+    const getSlotChipLabel = (s: MedicineSlotKey) =>
+      s === 'morning' ? '🌅 सुबह' : s === 'afternoon' ? '☀️ दोपहर' : s === 'night' ? '🌙 रात' : '⏰ विशेष';
+
+    const getSlotTimeForMed = (med: RegularMedicine, s: MedicineSlotKey) =>
+      s === 'morning'
+        ? med.customTimes?.morning || timetable.morningTime
+        : s === 'afternoon'
+        ? med.customTimes?.afternoon || timetable.afternoonTime
+        : s === 'night'
+        ? med.customTimes?.night || timetable.nightTime
+        : med.customTimes?.custom || '16:30';
 
     return (
       <div className="space-y-3">
@@ -653,6 +820,214 @@ export function MemberHealthPanels({
           )}
         </div>
 
+        {/* Family Daily Adherence & Stock Tracker (Check Parents / Family Members Daily) */}
+        {visibleMedicines.length > 0 && (
+          <div className="bg-paper border border-emerald-500/30 rounded-2xl p-3.5 shadow-sm space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setIsTrackerExpanded(!isTrackerExpanded)}
+                className="text-left cursor-pointer"
+              >
+                <h4 className="text-xs sm:text-sm font-bold text-ink flex items-center gap-1.5">
+                  <Users size={15} className="text-emerald-600" />
+                  <span>परिवार दैनिक दवाई ट्रैकर — किसने खाई, किसने कॉल काटा व स्टॉक जाँच</span>
+                </h4>
+                <p className="text-[10px] text-ink-muted">
+                  माता-पिता व हर सदस्य की आज की गोलियाँ यहाँ दिखती हैं (Cloud से दूसरे फोन पर भी दिखता है) • {isTrackerExpanded ? 'छोटा करें ▲' : 'खोलें ▼'}
+                </p>
+              </button>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setAdherenceDate(todayLocalStr)}
+                  className={`px-2 py-1 rounded-lg border cursor-pointer ${
+                    adherenceDate === todayLocalStr
+                      ? 'bg-navy text-gold border-navy'
+                      : 'bg-paper-dim/30 text-ink-muted border-paper-dim'
+                  }`}
+                >
+                  आज
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdherenceDate(yesterdayLocalStr)}
+                  className={`px-2 py-1 rounded-lg border cursor-pointer ${
+                    adherenceDate === yesterdayLocalStr
+                      ? 'bg-navy text-gold border-navy'
+                      : 'bg-paper-dim/30 text-ink-muted border-paper-dim'
+                  }`}
+                >
+                  कल
+                </button>
+                <input
+                  type="date"
+                  value={adherenceDate}
+                  onChange={(e) => setAdherenceDate(e.target.value || todayLocalStr)}
+                  className="px-2 py-0.5 rounded-lg bg-paper border border-paper-dim font-mono text-[10px]"
+                />
+              </div>
+            </div>
+
+            {/* Summary KPI Chips */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] font-bold">
+              <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-800">
+                ✅ खा ली: {takenSlotsCount} / {totalSlotsCount}
+              </div>
+              <div className="p-2 rounded-xl bg-blue-500/10 border border-blue-500/25 text-blue-800">
+                🕒 अभी बाकी: {pendingSlotsCount}
+              </div>
+              <div className={`p-2 rounded-xl border ${cutOrMissedCount > 0 ? 'bg-rose-500/15 border-rose-500/35 text-rose-800' : 'bg-paper-dim/30 border-paper-dim text-ink-muted'}`}>
+                📵 कॉल काटा / मिस: {cutOrMissedCount}
+              </div>
+              <div className={`p-2 rounded-xl border ${lowStockMeds.length > 0 ? 'bg-amber-500/15 border-amber-500/35 text-amber-800' : 'bg-paper-dim/30 border-paper-dim text-ink-muted'}`}>
+                ⚠️ कम/खत्म स्टॉक: {lowStockMeds.length}
+              </div>
+            </div>
+
+            {lowStockMeds.length > 0 && (
+              <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center gap-1.5 text-[10px] font-bold text-amber-900">
+                <AlertTriangle size={13} className="text-amber-600 shrink-0" />
+                <span>स्टॉक अलर्ट:</span>
+                {lowStockMeds.map((lm) => (
+                  <span
+                    key={lm.id}
+                    className={`px-2 py-0.5 rounded-full ${
+                      lm.remainingPills === 0
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-amber-500/25 text-amber-900'
+                    }`}
+                  >
+                    {lm.memberName} • {lm.medicineName}:{' '}
+                    {lm.remainingPills === 0 ? '🔴 खत्म हो गई!' : `${lm.remainingPills} बची`}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {isTrackerExpanded && (
+              <div className="space-y-2 pt-1">
+                {memberNamesForTracker.length === 0 ? (
+                  <p className="text-[11px] text-ink-muted text-center py-2">
+                    चयनित तारीख ({adherenceDate}) के लिए कोई सक्रिय दवाई शेड्यूल नहीं है।
+                  </p>
+                ) : (
+                  memberNamesForTracker.map((mName) => {
+                    const mMeds = activeDueForDate.filter((m) => m.memberName === mName);
+                    return (
+                      <div key={mName} className="p-2.5 rounded-xl bg-paper-dim/20 border border-paper-dim space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-ink flex items-center gap-1">
+                            <User size={13} className="text-navy" /> {mName} ({mMeds.length} दवाइयाँ)
+                          </span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {mMeds.map((med) => {
+                            const slots =
+                              med.scheduleSlots && med.scheduleSlots.length > 0
+                                ? med.scheduleSlots
+                                : (['morning', 'night'] as MedicineSlotKey[]);
+                            return (
+                              <div
+                                key={med.id}
+                                className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-paper border border-paper-dim/80 text-[11px]"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-bold text-ink">{med.medicineName}</span>
+                                  {typeof med.remainingPills === 'number' && (
+                                    <span
+                                      className={`ml-2 text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                        med.remainingPills === 0
+                                          ? 'bg-rose-600 text-white'
+                                          : med.remainingPills <= 3
+                                          ? 'bg-amber-500/20 text-amber-800'
+                                          : 'bg-paper-dim/50 text-ink-muted'
+                                      }`}
+                                    >
+                                      बची: {med.remainingPills}
+                                      {med.totalPills ? `/${med.totalPills}` : ''}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {slots.map((sk) => {
+                                    const info = getSlotStatusForDate(med, sk, adherenceDate);
+                                    const lbl = getSlotChipLabel(sk);
+                                    if (info.status === 'taken') {
+                                      return (
+                                        <button
+                                          key={sk}
+                                          type="button"
+                                          title="रिसेट करने के लिए दबाएं"
+                                          onClick={() => handleSetSlotStatus(med, sk, 'reset', adherenceDate)}
+                                          className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer hover:bg-emerald-700"
+                                        >
+                                          ✅ {lbl} {info.time ? `(${info.time})` : ''}
+                                        </button>
+                                      );
+                                    }
+                                    if (info.status === 'skipped') {
+                                      return (
+                                        <button
+                                          key={sk}
+                                          type="button"
+                                          title="वापस चालू करने के लिए दबाएं"
+                                          onClick={() => handleSetSlotStatus(med, sk, 'reset', adherenceDate)}
+                                          className="px-2 py-0.5 rounded-lg bg-slate-500 text-white text-[10px] font-bold cursor-pointer hover:bg-slate-600"
+                                        >
+                                          🔕 {lbl} बंद
+                                        </button>
+                                      );
+                                    }
+                                    if (info.status === 'cut' || info.status === 'missed') {
+                                      return (
+                                        <button
+                                          key={sk}
+                                          type="button"
+                                          title="कॉल काटने के बाद भी खा ली हो तो दबाएं"
+                                          onClick={() => handleSetSlotStatus(med, sk, 'taken', adherenceDate)}
+                                          className="px-2 py-0.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-800 text-[10px] font-bold cursor-pointer hover:bg-emerald-600 hover:text-white hover:border-emerald-600"
+                                        >
+                                          {info.status === 'cut' ? '📵 काटा' : '⚠️ मिस'} {lbl} {info.time ? `(${info.time})` : ''} ➔ ✓ खा ली?
+                                        </button>
+                                      );
+                                    }
+                                    return (
+                                      <div key={sk} className="inline-flex items-center rounded-lg border border-paper-dim overflow-hidden">
+                                        <button
+                                          type="button"
+                                          title="खुद खा ली तो दबाएं — आज का रिमाइंडर बंद हो जाएगा"
+                                          onClick={() => handleSetSlotStatus(med, sk, 'taken', adherenceDate)}
+                                          className="px-2 py-0.5 bg-paper hover:bg-emerald-600 hover:text-white text-ink text-[10px] font-bold cursor-pointer"
+                                        >
+                                          🕒 {lbl}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="आज इस समय का रिमाइंडर बंद / स्किप करें"
+                                          onClick={() => handleSetSlotStatus(med, sk, 'skipped', adherenceDate)}
+                                          className="px-1.5 py-0.5 bg-paper-dim/50 hover:bg-slate-600 hover:text-white text-ink-muted text-[10px] font-bold cursor-pointer border-l border-paper-dim"
+                                        >
+                                          🔕
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -725,7 +1100,7 @@ export function MemberHealthPanels({
                   med.scheduleSlots && med.scheduleSlots.length > 0
                     ? med.scheduleSlots
                     : (['morning', 'night'] as MedicineSlotKey[]);
-                const todayStr = new Date().toISOString().split('T')[0];
+                const todayStr = todayLocalStr;
                 const takenCountToday = (med.takenHistory?.[todayStr] || []).length;
                 const isFutureScheduled = med.status === 'active' && med.startDate > todayStr;
 
@@ -824,21 +1199,153 @@ export function MemberHealthPanels({
                       </div>
                     </div>
 
-                    <div className="text-[11px] text-ink-muted space-y-0.5">
+                    <div className="text-[11px] text-ink-muted space-y-1">
                       <div>
                         🎯 <strong>कारण / बीमारी:</strong> <span className="text-ink font-semibold">{med.purpose}</span>
                         {med.reasonDetail && <span> — {med.reasonDetail}</span>}
                       </div>
-                      <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         {med.prescribedBy && <span>🩺 डॉक्टर: <strong>{med.prescribedBy}</strong></span>}
                         <span>📅 शुरू: {med.startDate}</span>
-                        {typeof med.remainingPills === 'number' && (
-                          <span className="text-coral font-bold">
-                            💊 बची गोलियाँ: {med.remainingPills}
-                            {med.totalPills ? ` / ${med.totalPills}` : ''} शेष
-                          </span>
+                      </div>
+
+                      {/* Manual Pill Stock Adjuster (Drop / Cut-after-eat / Missed day) */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-paper-dim/25 border border-paper-dim/70">
+                        <span className={`font-bold ${typeof med.remainingPills === 'number' && med.remainingPills === 0 ? 'text-rose-600' : 'text-coral'}`}>
+                          💊 स्टॉक / बची गोलियाँ:{' '}
+                          {typeof med.remainingPills === 'number' ? (
+                            <>
+                              <strong>{med.remainingPills}</strong>
+                              {med.totalPills ? ` / ${med.totalPills}` : ''} शेष
+                              {med.remainingPills === 0 ? ' (🔴 खत्म!)' : med.remainingPills <= 3 ? ' (🟡 कम)' : ''}
+                            </>
+                          ) : (
+                            'सेट नहीं'
+                          )}
+                        </span>
+
+                        {editingStockMedId === med.id ? (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min="0"
+                              value={editingStockVal}
+                              onChange={(e) => setEditingStockVal(e.target.value)}
+                              className="w-16 px-1.5 py-0.5 rounded border border-gold bg-paper text-ink font-mono font-bold text-xs"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleAdjustRemainingPills(med, null, Number(editingStockVal || 0));
+                                setEditingStockMedId(null);
+                              }}
+                              className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                            >
+                              ✓ सेव
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingStockMedId(null)}
+                              className="px-1.5 py-0.5 rounded bg-paper-dim text-ink text-[10px] cursor-pointer"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              title="1 गोली कम करें (गिर गई / कॉल काटकर खाई)"
+                              onClick={() => handleAdjustRemainingPills(med, -1)}
+                              className="px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 font-bold text-[10px] flex items-center gap-0.5 cursor-pointer"
+                            >
+                              <Minus size={10} /> 1 घटाएं
+                            </button>
+                            <button
+                              type="button"
+                              title="1 गोली जोड़ें (नहीं खा पाए / वापस जोड़ें)"
+                              onClick={() => handleAdjustRemainingPills(med, +1)}
+                              className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 font-bold text-[10px] flex items-center gap-0.5 cursor-pointer"
+                            >
+                              <Plus size={10} /> 1 जोड़ें
+                            </button>
+                            <button
+                              type="button"
+                              title="सही संख्या लिखें"
+                              onClick={() => {
+                                setEditingStockMedId(med.id);
+                                setEditingStockVal(String(med.remainingPills ?? 0));
+                              }}
+                              className="px-2 py-0.5 rounded bg-paper border border-paper-dim text-ink font-bold text-[10px] cursor-pointer hover:border-gold"
+                            >
+                              ✎ सेट
+                            </button>
+                          </div>
                         )}
                       </div>
+
+                      {/* Today's Slot-by-Slot Control (Take Early / Mute Today's Reminder) */}
+                      {med.status === 'active' && !isFutureScheduled && (
+                        <div className="p-2 rounded-lg bg-emerald-500/5 border border-emerald-500/25 space-y-1">
+                          <div className="text-[10px] font-bold text-ink-muted">
+                            ⏰ आज की खुराक / समय से पहले रिमाइंडर बंद करें:
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {slots.map((sk) => {
+                              const st = getSlotStatusForDate(med, sk, todayLocalStr);
+                              const time12 = formatHHMMTo12h(getSlotTimeForMed(med, sk));
+                              const lbl = getSlotChipLabel(sk);
+                              if (st.status === 'taken') {
+                                return (
+                                  <button
+                                    key={sk}
+                                    type="button"
+                                    title="दबाकर वापस अन-मार्क कर सकते हैं"
+                                    onClick={() => handleSetSlotStatus(med, sk, 'reset', todayLocalStr)}
+                                    className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer hover:bg-emerald-700"
+                                  >
+                                    ✅ {lbl} ({time12}) खा ली • अलार्म बंद
+                                  </button>
+                                );
+                              }
+                              if (st.status === 'skipped') {
+                                return (
+                                  <button
+                                    key={sk}
+                                    type="button"
+                                    title="दबाकर आज का अलार्म फिर चालू करें"
+                                    onClick={() => handleSetSlotStatus(med, sk, 'reset', todayLocalStr)}
+                                    className="px-2 py-1 rounded-lg bg-slate-500 text-white text-[10px] font-bold cursor-pointer hover:bg-slate-600"
+                                  >
+                                    🔕 {lbl} ({time12}) आज बंद
+                                  </button>
+                                );
+                              }
+                              return (
+                                <div key={sk} className="inline-flex items-center rounded-lg border border-emerald-600/35 bg-paper overflow-hidden">
+                                  <button
+                                    type="button"
+                                    title="समय से पहले या कॉल कटने के बाद खा ली हो तो दबाएं (1 गोली कम होगी व आज अलार्म नहीं बजेगा)"
+                                    onClick={() => handleSetSlotStatus(med, sk, 'taken', todayLocalStr)}
+                                    className="px-2 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-600 hover:text-white cursor-pointer"
+                                  >
+                                    ✓ {lbl} ({time12}) खा ली
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="बिना गोली घटाए आज का अलार्म बंद/स्किप करें"
+                                    onClick={() => handleSetSlotStatus(med, sk, 'skipped', todayLocalStr)}
+                                    className="px-1.5 py-1 bg-paper-dim/40 hover:bg-slate-600 hover:text-white text-ink-muted text-[10px] font-bold border-l border-emerald-600/25 cursor-pointer"
+                                  >
+                                    <BellOff size={10} />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {med.startCondition && med.status === 'later' && (

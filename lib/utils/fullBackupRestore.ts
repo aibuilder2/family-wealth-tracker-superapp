@@ -142,6 +142,44 @@ async function restoreAllMediaEntries(mediaData: Record<string, string>): Promis
   }
 }
 
+function mergeTakenHistoryMap(
+  localHist?: Record<string, string[]>,
+  cloudHist?: Record<string, string[]>
+): Record<string, string[]> | undefined {
+  if (!localHist && !cloudHist) return undefined;
+  const merged: Record<string, string[]> = {};
+  const dates = new Set([...Object.keys(cloudHist || {}), ...Object.keys(localHist || {})]);
+  dates.forEach((d) => {
+    const combined = Array.from(
+      new Set([...(cloudHist?.[d] || []), ...(localHist?.[d] || [])])
+    );
+    if (combined.length > 0) merged[d] = combined;
+  });
+  return merged;
+}
+
+function mergeDoseLogsMap(
+  localLogs?: Record<string, Record<string, any>>,
+  cloudLogs?: Record<string, Record<string, any>>
+): Record<string, Record<string, any>> | undefined {
+  if (!localLogs && !cloudLogs) return undefined;
+  const merged: Record<string, Record<string, any>> = {};
+  const dates = new Set([...Object.keys(cloudLogs || {}), ...Object.keys(localLogs || {})]);
+  dates.forEach((d) => {
+    const cDay = cloudLogs?.[d] || {};
+    const lDay = localLogs?.[d] || {};
+    const dayMerged: Record<string, any> = { ...cDay };
+    for (const [slot, lEntry] of Object.entries(lDay)) {
+      const cEntry = cDay[slot];
+      if (!cEntry || Number(lEntry?.updatedAt || 0) >= Number(cEntry?.updatedAt || 0)) {
+        dayMerged[slot] = lEntry;
+      }
+    }
+    merged[d] = dayMerged;
+  });
+  return merged;
+}
+
 function mergeById<T extends Record<string, any>>(
   localArr: T[],
   cloudArr: T[],
@@ -157,7 +195,7 @@ function mergeById<T extends Record<string, any>>(
       }
     }
   }
-  // Overlay local items while preserving attachments from either side
+  // Overlay local items while respecting newer updatedAt and union-merging medicine logs/attachments
   for (const item of localArr) {
     if (!item || typeof item !== 'object' || item.id === undefined) continue;
     const key = String(item.id);
@@ -166,9 +204,15 @@ function mergeById<T extends Record<string, any>>(
     if (!prev) {
       map.set(key, item);
     } else {
+      const prevTs = Number(prev.updatedAt || 0);
+      const itemTs = Number(item.updatedAt || 0);
+      const base = prevTs > itemTs ? { ...item, ...prev } : { ...prev, ...item };
+      const mergedHist = mergeTakenHistoryMap(item.takenHistory, prev.takenHistory);
+      const mergedLogs = mergeDoseLogsMap(item.doseLogs, prev.doseLogs);
       map.set(key, {
-        ...prev,
-        ...item,
+        ...base,
+        ...(mergedHist ? { takenHistory: mergedHist } : {}),
+        ...(mergedLogs ? { doseLogs: mergedLogs } : {}),
         billAttachment: item.billAttachment || prev.billAttachment,
         reportAttachment: item.reportAttachment || prev.reportAttachment,
         attachment: item.attachment || prev.attachment,
@@ -325,6 +369,21 @@ export function cloudHasMissingData(
           })
         ) {
           return true;
+        }
+        // Check updatedAt & medicine doseLogs/takenHistory on matching IDs (enables live cross-device parent medicine tracking)
+        for (const cItem of cParsed) {
+          if (!cItem || typeof cItem !== 'object' || cItem.id === undefined) continue;
+          const xid = String(cItem.id);
+          if (deletedIds.has(xid)) continue;
+          const lItem = lParsed.find((x: any) => String(x?.id) === xid);
+          if (!lItem) continue;
+          if (Number(cItem.updatedAt || 0) > Number(lItem.updatedAt || 0)) return true;
+          if (cItem.takenHistory && JSON.stringify(cItem.takenHistory) !== JSON.stringify(lItem.takenHistory || {})) {
+            return true;
+          }
+          if (cItem.doseLogs && JSON.stringify(cItem.doseLogs) !== JSON.stringify(lItem.doseLogs || {})) {
+            return true;
+          }
         }
         // Check nested bills/reports/advances inside matching episodes
         if (k.includes('fwa_hospital_episodes')) {

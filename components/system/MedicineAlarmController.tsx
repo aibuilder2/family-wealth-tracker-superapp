@@ -6,10 +6,12 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_TIMETABLE_SETTINGS,
+  DoseEventStatus,
   MedicineAlertMode,
   MedicineSlotKey,
   MedicineTimetableSettings,
   RegularMedicine,
+  getLocalTodayDateStr,
   getMealRelationHindi,
 } from '@/components/business-modules/hospital-episodes/hospitalTypes';
 
@@ -40,11 +42,65 @@ interface ActiveRingPayload {
 }
 
 function getTodayDateStr() {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return getLocalTodayDateStr();
+}
+
+function isSlotDoneOrSkippedToday(med: RegularMedicine, todayStr: string, slotKey: MedicineSlotKey): boolean {
+  const takenSlots = med.takenHistory?.[todayStr] || [];
+  if (takenSlots.includes(slotKey)) return true;
+  const logStatus = med.doseLogs?.[todayStr]?.[slotKey]?.status;
+  return logStatus === 'taken' || logStatus === 'skipped';
+}
+
+function recordMedicineSlotEvent(
+  medIds: Set<string>,
+  slotKey: MedicineSlotKey,
+  status: DoseEventStatus,
+  note?: string,
+  decrementPills = false
+) {
+  const todayStr = getTodayDateStr();
+  const timeStr = getNowHHMM();
+  const now = Date.now();
+  const meds = readMedicines();
+  if (meds.length === 0) return;
+
+  const updated = meds.map((m) => {
+    if (!medIds.has(m.id)) return m;
+    const prevHist = m.takenHistory || {};
+    const dayList = prevHist[todayStr] || [];
+    const alreadyTaken = dayList.includes(slotKey);
+    const prevLogs = m.doseLogs || {};
+    const dayLogs = prevLogs[todayStr] || {};
+
+    let nextRem = m.remainingPills;
+    if (decrementPills && status === 'taken' && !alreadyTaken && typeof m.remainingPills === 'number') {
+      nextRem = Math.max(0, m.remainingPills - 1);
+    }
+
+    const nextTakenHistory =
+      status === 'taken' && !alreadyTaken
+        ? { ...prevHist, [todayStr]: [...dayList, slotKey] }
+        : prevHist;
+
+    return {
+      ...m,
+      remainingPills: nextRem,
+      takenHistory: nextTakenHistory,
+      doseLogs: {
+        ...prevLogs,
+        [todayStr]: {
+          ...dayLogs,
+          [slotKey]: { status, time: timeStr, updatedAt: now, note },
+        },
+      },
+      updatedAt: now,
+    };
+  });
+
+  localStorage.setItem(MEDS_KEY, JSON.stringify(updated));
+  window.dispatchEvent(new Event('fwa-medicine-updated'));
+  window.dispatchEvent(new Event('fwa-local-data-changed'));
 }
 
 function getNowHHMM() {
@@ -200,7 +256,9 @@ function syncNativeAndroidAlarms(
 
     const target = new Date();
     target.setHours(hh, mm, 0, 0);
-    if (target.getTime() <= Date.now() + 15000) {
+    // Skip today if all medicines in this slot are already taken/skipped today OR time already passed
+    const allDoneToday = dueMeds.every((m) => isSlotDoneOrSkippedToday(m, todayStr, slot));
+    if (target.getTime() <= Date.now() + 15000 || allDoneToday) {
       target.setDate(target.getDate() + 1);
     }
 
@@ -379,6 +437,14 @@ export function MedicineAlarmController() {
       setActiveRing(null);
 
       const currentMissCount = payload.missedCount || 0;
+      if (!payload.key.startsWith('test::')) {
+        recordMedicineSlotEvent(
+          new Set(payload.medicines.map((m) => m.id)),
+          payload.slotKey,
+          'missed',
+          `कॉल रिसीव नहीं हुआ (${currentMissCount + 1}/3)`
+        );
+      }
       if (!payload.key.startsWith('test::') && currentMissCount < 2) {
         const retryAt = Date.now() + 10 * 60 * 1000;
         const snoozeKey = `${payload.memberName}::${payload.slotKey}`;
@@ -428,8 +494,7 @@ export function MedicineAlarmController() {
         localStorage.setItem(SNOOZE_KEY, JSON.stringify(remainingSnoozes));
 
         const matchingMeds = meds.filter((m) => {
-          const takenSlots = m.takenHistory?.[todayStr] || [];
-          return dueSnooze.medIds.includes(m.id) && !takenSlots.includes(dueSnooze.slotKey);
+          return dueSnooze.medIds.includes(m.id) && !isSlotDoneOrSkippedToday(m, todayStr, dueSnooze.slotKey);
         });
 
         if (matchingMeds.length > 0) {
@@ -457,10 +522,9 @@ export function MedicineAlarmController() {
           m.scheduleSlots && m.scheduleSlots.length > 0
             ? m.scheduleSlots
             : (['morning', 'night'] as MedicineSlotKey[]);
-        const takenSlots = m.takenHistory?.[todayStr] || [];
 
         mSlots.forEach((slotKey) => {
-          if (takenSlots.includes(slotKey)) return;
+          if (isSlotDoneOrSkippedToday(m, todayStr, slotKey)) return;
           const targetTime = getSlotTime(m, slotKey, settings);
           if (targetTime !== nowHHMM) return;
 
@@ -684,28 +748,14 @@ export function MedicineAlarmController() {
     if (!activeRing) return;
     stopRingSound();
 
-    const todayStr = getTodayDateStr();
-    const dueIds = new Set(activeRing.medicines.map((m) => m.id));
-    const meds = readMedicines();
-    const updated = meds.map((m) => {
-      if (!dueIds.has(m.id)) return m;
-      const prevHist = m.takenHistory || {};
-      const dayList = prevHist[todayStr] || [];
-      if (dayList.includes(activeRing.slotKey)) return m;
-      const nextRem =
-        typeof m.remainingPills === 'number' ? Math.max(0, m.remainingPills - 1) : m.remainingPills;
-      return {
-        ...m,
-        remainingPills: nextRem,
-        takenHistory: {
-          ...prevHist,
-          [todayStr]: [...dayList, activeRing.slotKey],
-        },
-      };
-    });
-
-    if (updated.length > 0 && !activeRing.key.startsWith('test::')) {
-      localStorage.setItem(MEDS_KEY, JSON.stringify(updated));
+    if (!activeRing.key.startsWith('test::')) {
+      recordMedicineSlotEvent(
+        new Set(activeRing.medicines.map((m) => m.id)),
+        activeRing.slotKey,
+        'taken',
+        callAnswered ? 'AI कॉल / आवाज़ से खा ली' : 'अलार्म रिमाइंडर से खा ली',
+        true
+      );
     }
 
     // Clear any pending snooze for this member + slot so NO more call fires
@@ -725,6 +775,15 @@ export function MedicineAlarmController() {
   const handleSnooze30Min = () => {
     if (!activeRing) return;
     stopRingSound();
+
+    if (!activeRing.key.startsWith('test::')) {
+      recordMedicineSlotEvent(
+        new Set(activeRing.medicines.map((m) => m.id)),
+        activeRing.slotKey,
+        'snoozed',
+        '30 मिनट बाद खाने वाले हैं'
+      );
+    }
 
     const triggerAt = Date.now() + 30 * 60 * 1000;
     const snoozeKey = `${activeRing.memberName}::${activeRing.slotKey}`;
@@ -753,6 +812,15 @@ export function MedicineAlarmController() {
     if (!activeRing) return;
     callInteractedRef.current = true;
     stopRingSound();
+
+    if (!activeRing.key.startsWith('test::')) {
+      recordMedicineSlotEvent(
+        new Set(activeRing.medicines.map((m) => m.id)),
+        activeRing.slotKey,
+        'cut',
+        'कॉल काटा गया'
+      );
+    }
 
     const snoozeKey = `${activeRing.memberName}::${activeRing.slotKey}`;
     const snoozes = readSnoozes().filter((s) => s.key !== snoozeKey);

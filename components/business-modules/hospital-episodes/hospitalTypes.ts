@@ -148,6 +148,22 @@ export function computeEpisodeBillingSummary(ep: HospitalEpisode): EpisodeBillin
 export type MealRelation = 'before_meal' | 'after_meal' | 'anytime';
 export type MedicineSlotKey = 'morning' | 'afternoon' | 'night' | 'custom';
 export type MedicineAlertMode = 'ai_call' | 'alarm' | 'both';
+export type DoseEventStatus = 'taken' | 'skipped' | 'cut' | 'missed' | 'snoozed';
+
+export interface DoseLogEntry {
+  status: DoseEventStatus;
+  time: string;      // HH:MM (e.g. '14:05')
+  updatedAt: number; // Unix ms
+  note?: string;
+}
+
+export function getLocalTodayDateStr(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
 export interface MedicineTimetableSettings {
   morningTime: string;   // auto-default '10:00' (10 AM)
@@ -195,6 +211,8 @@ export interface RegularMedicine {
   alertMode?: MedicineAlertMode;
   alarmEnabled?: boolean;
   takenHistory?: Record<string, string[]>; // { "YYYY-MM-DD": ["morning", "afternoon"] }
+  doseLogs?: Record<string, Record<string, DoseLogEntry>>; // { "YYYY-MM-DD": { "morning": { status, time, updatedAt } } }
+  updatedAt?: number;
   status: 'active' | 'later' | 'stopped';
   notes?: string;
   prescriptionAttachment?: StoredMediaAttachment;
