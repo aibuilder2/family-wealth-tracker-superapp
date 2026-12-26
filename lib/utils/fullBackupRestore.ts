@@ -209,10 +209,15 @@ function mergeById<T extends Record<string, any>>(
       const base = prevTs > itemTs ? { ...item, ...prev } : { ...prev, ...item };
       const mergedHist = mergeTakenHistoryMap(item.takenHistory, prev.takenHistory);
       const mergedLogs = mergeDoseLogsMap(item.doseLogs, prev.doseLogs);
+      const mergedEntries =
+        Array.isArray(item.entries) && Array.isArray(prev.entries)
+          ? mergeById(item.entries, prev.entries, deletedIds)
+          : item.entries || prev.entries;
       map.set(key, {
         ...base,
         ...(mergedHist ? { takenHistory: mergedHist } : {}),
         ...(mergedLogs ? { doseLogs: mergedLogs } : {}),
+        ...(mergedEntries ? { entries: mergedEntries } : {}),
         billAttachment: item.billAttachment || prev.billAttachment,
         reportAttachment: item.reportAttachment || prev.reportAttachment,
         attachment: item.attachment || prev.attachment,

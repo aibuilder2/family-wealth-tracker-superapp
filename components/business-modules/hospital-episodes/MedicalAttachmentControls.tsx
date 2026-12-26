@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useRef, useState, useEffect, useId } from 'react';
-import { Camera, Image as ImageIcon, FileText, X, Eye, Download, Printer, Loader2, ExternalLink, ZoomIn, ZoomOut } from 'lucide-react';
+import { Camera, Image as ImageIcon, FileText, X, Eye, Download, Printer, Loader2, ExternalLink, ZoomIn, ZoomOut, Mic, MicOff } from 'lucide-react';
 import {
   StoredMediaAttachment,
   processAndStoreMedicalFile,
@@ -461,6 +461,156 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+export interface ParsedMedicalSpeech {
+  rawText: string;
+  amount?: number;
+  doctorName?: string;
+  isExtraItem?: boolean;
+  cleanSummary: string;
+}
+
+export function parseHindiMedicalSpeech(transcript: string): ParsedMedicalSpeech {
+  const raw = (transcript || '').trim();
+  let amount: number | undefined;
+  const amtMatch = raw.match(/(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:रुपए|रुपये|रुपया|रु|₹|rs|rupees|rupaiye)?/i);
+  if (amtMatch) {
+    const num = Number(amtMatch[1].replace(/,/g, ''));
+    if (!isNaN(num) && num > 0) amount = num;
+  }
+
+  let doctorName: string | undefined;
+  const docMatch = raw.match(/(?:डॉक्टर|डॉ\.?|dr\.?)\s+([a-zA-Z\u0900-\u097F]+(?:\s+[a-zA-Z\u0900-\u097F]+)?)/i);
+  if (docMatch) {
+    doctorName = `डॉ. ${docMatch[1].trim()}`;
+  }
+
+  const itemKeywords = ['सामान', 'दवाई', 'दवा', 'पट्टी', 'सिरिंज', 'रूई', 'ग्लूकोज', 'ड्रिप', 'इंजेक्शन', 'बोतल', 'गोली', 'लाया', 'लाए', 'खरीदा', 'medicine', 'item'];
+  const isExtraItem = itemKeywords.some((k) => raw.toLowerCase().includes(k));
+
+  const cleanSummary = raw
+    .replace(/(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:रुपए|रुपये|रुपया|रु|₹|rs|rupees|rupaiye)?/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return { rawText: raw, amount, doctorName, isExtraItem, cleanSummary: cleanSummary || raw };
+}
+
+interface HindiVoiceFillBarProps {
+  hint?: string;
+  onParsed: (parsed: ParsedMedicalSpeech) => void;
+}
+
+export function HindiVoiceFillBar({ hint = 'उदा. "500 रुपये पट्टी और दवाई लाए"', onParsed }: HindiVoiceFillBarProps) {
+  const [listening, setListening] = useState(false);
+  const [heard, setHeard] = useState('');
+  const recogRef = useRef<any>(null);
+
+  const stopListen = () => {
+    setListening(false);
+    try { recogRef.current?.stop?.(); } catch {}
+    recogRef.current = null;
+    try { (window as any).FamilyWealthAndroidBridge?.stopHindiVoiceListen?.(); } catch {}
+  };
+
+  useEffect(() => stopListen, []);
+
+  const startListen = () => {
+    setHeard('');
+    setListening(true);
+
+    const bridge = (window as any).FamilyWealthAndroidBridge;
+    if (bridge && typeof bridge.startHindiVoiceListen === 'function') {
+      const prevHandler = (window as any).__onAndroidVoiceReply;
+      (window as any).__onAndroidVoiceReply = (jsonStr: string) => {
+        try {
+          const parsed = JSON.parse(jsonStr);
+          if (parsed.status === 'partial') {
+            setHeard(parsed.text || '');
+          } else if (parsed.status === 'result') {
+            setListening(false);
+            const txt = String(parsed.text || '').trim();
+            setHeard(txt);
+            if (txt) onParsed(parseHindiMedicalSpeech(txt));
+            (window as any).__onAndroidVoiceReply = prevHandler;
+          } else if (parsed.status !== 'listening') {
+            setListening(false);
+            (window as any).__onAndroidVoiceReply = prevHandler;
+          }
+        } catch {
+          setListening(false);
+          (window as any).__onAndroidVoiceReply = prevHandler;
+        }
+      };
+      try {
+        bridge.startHindiVoiceListen();
+        return;
+      } catch {
+        (window as any).__onAndroidVoiceReply = prevHandler;
+      }
+    }
+
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setListening(false);
+      setHeard('बोलकर टाइप करने की सुविधा इस ब्राउज़र में उपलब्ध नहीं है');
+      return;
+    }
+
+    try {
+      const recog = new SpeechRec();
+      recog.lang = 'hi-IN';
+      recog.interimResults = true;
+      recog.maxAlternatives = 1;
+      recogRef.current = recog;
+      let latest = '';
+      recog.onresult = (ev: any) => {
+        let str = '';
+        for (let i = 0; i < ev.results.length; i++) {
+          str += ' ' + ev.results[i][0]?.transcript;
+        }
+        latest = str.trim();
+        setHeard(latest);
+        if (ev.results[ev.results.length - 1]?.isFinal && latest) {
+          onParsed(parseHindiMedicalSpeech(latest));
+          setListening(false);
+        }
+      };
+      recog.onerror = () => setListening(false);
+      recog.onend = () => {
+        setListening(false);
+        if (latest) onParsed(parseHindiMedicalSpeech(latest));
+      };
+      recog.start();
+    } catch {
+      setListening(false);
+    }
+  };
+
+  return (
+    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-navy/5 border border-gold/30 text-[10px]">
+      <div className="min-w-0 flex-1 truncate text-ink-muted">
+        {listening ? (
+          <span className="text-coral font-bold">🎙️ सुन रहा हूँ... बोलें ({hint})</span>
+        ) : heard ? (
+          <span className="text-emerald-700 font-semibold">✓ सुना: &ldquo;{heard}&rdquo;</span>
+        ) : (
+          <span>बोलकर भी भर सकते हैं — {hint}</span>
+        )}
+      </div>
+      <button
+        type="button"
+        onClick={() => (listening ? stopListen() : startListen())}
+        className={`px-2.5 py-1 rounded-lg font-bold flex items-center gap-1 shrink-0 cursor-pointer ${
+          listening ? 'bg-coral text-white animate-pulse' : 'bg-navy text-gold hover:bg-navy-light'
+        }`}
+      >
+        {listening ? <MicOff size={11} /> : <Mic size={11} />}
+        <span>{listening ? 'रोकें' : 'बोलकर भरें'}</span>
+      </button>
     </div>
   );
 }

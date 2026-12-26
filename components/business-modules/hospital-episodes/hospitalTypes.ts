@@ -84,8 +84,11 @@ export interface HospitalEpisode {
   episodeType: 'surgery' | 'pregnancy' | 'hospitalization' | 'chronic_care' | 'opd_treatment';
   hospitalName: string;
   doctorName: string;
-  startDate: string;
-  dischargeDate?: string;
+  startDate: string; // Check-in date (YYYY-MM-DD)
+  checkInTime?: string; // Check-in time (HH:MM)
+  dischargeDate?: string; // Check-out / Discharge date (YYYY-MM-DD)
+  dischargeTime?: string; // Check-out / Discharge time (HH:MM)
+  dischargeNote?: string;
   status: 'ongoing' | 'discharged' | 'recovered';
   hasInsurance: boolean;
   insuranceClaimedAmount: number;
@@ -97,6 +100,14 @@ export interface HospitalEpisode {
   advances?: EpisodeAdvance[];
   bills: HospitalBill[];
   reports?: EpisodeDailyReport[];
+  // Follow-up / Next Checkup Scheduling & Reminder
+  followUpDate?: string; // YYYY-MM-DD
+  followUpTime?: string; // HH:MM
+  followUpDoctor?: string;
+  followUpNote?: string; // खाली पेट / कौन सी रिपोर्ट साथ ले जाना है
+  followUpReminderEnabled?: boolean;
+  followUpDone?: boolean;
+  updatedAt?: number;
 }
 
 export interface EpisodeBillingSummary {
@@ -239,6 +250,65 @@ export interface MemberRoutineTest {
   notes?: string;
   billAttachment?: StoredMediaAttachment;
   reportAttachment?: StoredMediaAttachment;
+}
+
+// ========================================================
+// COMPOUNDER / HOME NURSE / ATTENDANT + EXTRA ITEMS
+// ========================================================
+export type CaregiverRoleType = 'compounder' | 'home_nurse' | 'physiotherapist' | 'attendant';
+export type CaregiverRateType = 'per_visit' | 'per_day' | 'monthly';
+export type CaregiverEntryKind = 'wage_visit' | 'extra_item' | 'payment_made';
+
+export interface CaregiverWorkEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  kind: CaregiverEntryKind;
+  title: string; // उदा. सुबह ड्रेसिंग / इंजेक्शन, या पट्टी-सिरिंज दवाई सामान
+  amount: number;
+  notes?: string;
+  attachment?: StoredMediaAttachment;
+  paidStatus?: 'paid' | 'pending'; // for wage_visit / extra_item
+}
+
+export interface MedicalCaregiverService {
+  id: string;
+  caregiverName: string;
+  phone?: string;
+  role: CaregiverRoleType;
+  rateType: CaregiverRateType;
+  agreedRate: number;
+  memberName: string;
+  episodeId?: string;
+  episodeTitle?: string;
+  startDate: string;
+  status: 'active' | 'closed';
+  entries: CaregiverWorkEntry[];
+  updatedAt?: number;
+}
+
+// ========================================================
+// OTHER DOCTORS / SECOND OPINION / OUTSIDE CONSULTATIONS
+// ========================================================
+export interface ExternalDoctorConsult {
+  id: string;
+  memberName: string;
+  episodeId?: string;
+  episodeTitle?: string;
+  date: string; // YYYY-MM-DD
+  doctorName: string;
+  specialty?: string;
+  hospitalOrClinic: string;
+  cityOrLocation?: string;
+  reasonOrReportsShown: string;
+  doctorAdvice?: string;
+  feeAmount: number;
+  followUpDate?: string; // YYYY-MM-DD
+  followUpTime?: string; // HH:MM
+  followUpNote?: string;
+  followUpReminderEnabled?: boolean;
+  followUpDone?: boolean;
+  attachment?: StoredMediaAttachment;
+  updatedAt?: number;
 }
 
 export interface PayerSummary {

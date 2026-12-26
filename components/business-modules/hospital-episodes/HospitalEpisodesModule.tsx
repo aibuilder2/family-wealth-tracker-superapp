@@ -4,7 +4,8 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   HeartPulse, Plus, Trash2, Calendar, FileText, Pill, DollarSign,
   Eye, Printer, CheckCircle2, Clock, Users, Edit3, ShieldCheck,
-  TestTube2, X, Wallet, Sparkles, Tag, Download, Briefcase, Banknote, Loader2, GitMerge
+  TestTube2, X, Wallet, Sparkles, Tag, Download, Briefcase, Banknote, Loader2, GitMerge,
+  ChevronDown, ChevronUp, BellRing, Stethoscope, LogOut
 } from 'lucide-react';
 import { Mono } from '@/components/ui/Mono';
 import { useFamilyStore } from '@/lib/store/familyStore';
@@ -20,20 +21,24 @@ import {
   DailyReportType,
   RegularMedicine,
   MemberRoutineTest,
+  MedicalCaregiverService,
+  ExternalDoctorConsult,
   PaidByType,
   PaymentModeType,
   SettlementStatus,
   getCategoryLabel,
   getReportTypeLabel,
+  getLocalTodayDateStr,
   computeEpisodeBillingSummary,
   computeEpisodePayerSummaries,
   printEpisodePdfSummary,
 } from './hospitalTypes';
-import { AttachmentPicker, AttachmentViewerModal } from './MedicalAttachmentControls';
+import { AttachmentPicker, AttachmentViewerModal, HindiVoiceFillBar } from './MedicalAttachmentControls';
 import { MemberHealthPanels } from './MemberHealthPanels';
+import { MedicalCaregiversPanel } from './MedicalCaregiversPanel';
 
-type HubViewTab = 'episodes' | 'medicines' | 'routine_tests' | 'settlements';
-type EpisodeInnerTab = 'bills' | 'reports' | 'payers';
+type HubViewTab = 'episodes' | 'medicines' | 'routine_tests' | 'care_doctors' | 'settlements';
+type EpisodeInnerTab = 'bills' | 'reports' | 'payers' | 'care';
 
 export function HospitalEpisodesModule() {
   const { members, addTransaction } = useFamilyStore();
@@ -93,6 +98,32 @@ export function HospitalEpisodesModule() {
     return [];
   });
 
+  const [caregivers, setCaregivers] = useState<MedicalCaregiverService[]>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('fwa_medical_caregivers_v1');
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        } catch (e) {}
+      }
+    }
+    return [];
+  });
+
+  const [consultations, setConsultations] = useState<ExternalDoctorConsult[]>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('fwa_medical_consultations_v1');
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        } catch (e) {}
+      }
+    }
+    return [];
+  });
+
   const hasHydratedRef = useRef(false);
   const notifyLocalChange = () => {
     if (hasHydratedRef.current && typeof window !== 'undefined') {
@@ -119,6 +150,16 @@ export function HospitalEpisodesModule() {
     localStorage.setItem('fwa_member_routine_tests_v1', JSON.stringify(routineTests));
     notifyLocalChange();
   }, [routineTests]);
+
+  useEffect(() => {
+    localStorage.setItem('fwa_medical_caregivers_v1', JSON.stringify(caregivers));
+    notifyLocalChange();
+  }, [caregivers]);
+
+  useEffect(() => {
+    localStorage.setItem('fwa_medical_consultations_v1', JSON.stringify(consultations));
+    notifyLocalChange();
+  }, [consultations]);
 
   useEffect(() => {
     hasHydratedRef.current = true;
@@ -153,6 +194,16 @@ export function HospitalEpisodesModule() {
           const parsed = JSON.parse(rtRaw);
           if (Array.isArray(parsed)) setRoutineTests(parsed);
         }
+        const cgRaw = localStorage.getItem('fwa_medical_caregivers_v1');
+        if (cgRaw) {
+          const parsed = JSON.parse(cgRaw);
+          if (Array.isArray(parsed)) setCaregivers(parsed);
+        }
+        const conRaw = localStorage.getItem('fwa_medical_consultations_v1');
+        if (conRaw) {
+          const parsed = JSON.parse(conRaw);
+          if (Array.isArray(parsed)) setConsultations(parsed);
+        }
       } catch {}
     };
     window.addEventListener('fwa-medicine-updated', onMedSyncFromAlarm);
@@ -173,6 +224,8 @@ export function HospitalEpisodesModule() {
   const [hubTab, setHubTab] = useState<HubViewTab>('episodes');
   const [episodeInnerTab, setEpisodeInnerTab] = useState<EpisodeInnerTab>('bills');
   const [selectedEpId, setSelectedEpId] = useState<string>(() => episodes[0]?.id || '');
+  const [showClosedEpisodesDropdown, setShowClosedEpisodesDropdown] = useState(false);
+  const [showClosedEpExpenses, setShowClosedEpExpenses] = useState(false);
 
   // Viewer Lightbox State
   const [previewAttachment, setPreviewAttachment] = useState<StoredMediaAttachment | null>(null);
@@ -183,10 +236,24 @@ export function HospitalEpisodesModule() {
     return episodes.filter((ep) => ep.patientName === selectedMemberFilter);
   }, [episodes, selectedMemberFilter]);
 
+  const ongoingEpisodes = useMemo(
+    () => filteredEpisodes.filter((ep) => ep.status === 'ongoing'),
+    [filteredEpisodes]
+  );
+  const closedEpisodes = useMemo(
+    () => filteredEpisodes.filter((ep) => ep.status !== 'ongoing'),
+    [filteredEpisodes]
+  );
+
   const activeEp = useMemo(() => {
     const inFiltered = filteredEpisodes.find((e) => e.id === selectedEpId);
-    return inFiltered || filteredEpisodes[0] || null;
-  }, [filteredEpisodes, selectedEpId]);
+    return inFiltered || ongoingEpisodes[0] || filteredEpisodes[0] || null;
+  }, [filteredEpisodes, ongoingEpisodes, selectedEpId]);
+
+  useEffect(() => {
+    // Collapse closed-episode expense breakdown by default so closed episodes stay tidy
+    setShowClosedEpExpenses(false);
+  }, [activeEp?.id, activeEp?.status]);
 
   // Add/Edit Episode Modal
   const [isAddEpOpen, setIsAddEpOpen] = useState(false);
@@ -195,12 +262,27 @@ export function HospitalEpisodesModule() {
   const [episodeType, setEpisodeType] = useState<HospitalEpisode['episodeType']>('hospitalization');
   const [hospitalName, setHospitalName] = useState('');
   const [doctorName, setDoctorName] = useState('');
-  const [epStartDate, setEpStartDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [epStartDate, setEpStartDate] = useState(() => getLocalTodayDateStr());
+  const [epCheckInTime, setEpCheckInTime] = useState('10:00');
   const [hasInsurance, setHasInsurance] = useState(true);
   const [epBillingMode, setEpBillingMode] = useState<'package' | 'itemized'>('package');
   const [epPackageAmount, setEpPackageAmount] = useState<number | ''>('');
   const [epInitialAdvance, setEpInitialAdvance] = useState<number | ''>('');
   const [epBearerSelect, setEpBearerSelect] = useState<string>('FAMILY_SHARED');
+
+  // Discharge / Check-in-Out & Follow-up Checkup Modal
+  const [isDischargeOpen, setIsDischargeOpen] = useState(false);
+  const [disCheckInDate, setDisCheckInDate] = useState('');
+  const [disCheckInTime, setDisCheckInTime] = useState('10:00');
+  const [disCheckOutDate, setDisCheckOutDate] = useState(() => getLocalTodayDateStr());
+  const [disCheckOutTime, setDisCheckOutTime] = useState('16:00');
+  const [disStatus, setDisStatus] = useState<'ongoing' | 'discharged' | 'recovered'>('discharged');
+  const [disNote, setDisNote] = useState('');
+  const [disFollowDate, setDisFollowDate] = useState('');
+  const [disFollowTime, setDisFollowTime] = useState('10:30');
+  const [disFollowDoctor, setDisFollowDoctor] = useState('');
+  const [disFollowNote, setDisFollowNote] = useState('');
+  const [disFollowReminder, setDisFollowReminder] = useState(true);
 
   useEffect(() => {
     if (members.length > 0 && !members.some((m) => m.name === patientName)) {
@@ -417,6 +499,7 @@ export function HospitalEpisodesModule() {
       hospitalName: hospitalName.trim(),
       doctorName: doctorName.trim() || 'वरिष्ठ चिकित्सक',
       startDate: epStartDate,
+      checkInTime: epCheckInTime || undefined,
       status: 'ongoing',
       hasInsurance,
       insuranceClaimedAmount: 0,
@@ -428,6 +511,7 @@ export function HospitalEpisodesModule() {
       advances: initialAdvances,
       bills: [],
       reports: [],
+      updatedAt: Date.now(),
     };
 
     setEpisodes([newEp, ...episodes]);
@@ -441,6 +525,59 @@ export function HospitalEpisodesModule() {
     setEpPackageAmount('');
     setEpInitialAdvance('');
     setEpBearerSelect('FAMILY_SHARED');
+  };
+
+  const openDischargeModal = (ep: HospitalEpisode = activeEp!) => {
+    if (!ep) return;
+    setDisCheckInDate(ep.startDate || getLocalTodayDateStr());
+    setDisCheckInTime(ep.checkInTime || '10:00');
+    setDisCheckOutDate(ep.dischargeDate || getLocalTodayDateStr());
+    setDisCheckOutTime(ep.dischargeTime || '16:00');
+    setDisStatus(ep.status === 'ongoing' ? 'discharged' : ep.status);
+    setDisNote(ep.dischargeNote || '');
+    setDisFollowDate(ep.followUpDate || '');
+    setDisFollowTime(ep.followUpTime || '10:30');
+    setDisFollowDoctor(ep.followUpDoctor || ep.doctorName || '');
+    setDisFollowNote(ep.followUpNote || '');
+    setDisFollowReminder(ep.followUpReminderEnabled !== false);
+    setIsDischargeOpen(true);
+  };
+
+  const handleSaveDischarge = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEp) return;
+    const updated = episodes.map((ep) =>
+      ep.id === activeEp.id
+        ? {
+            ...ep,
+            startDate: disCheckInDate || ep.startDate,
+            checkInTime: disCheckInTime || undefined,
+            dischargeDate: disStatus === 'ongoing' ? undefined : disCheckOutDate || getLocalTodayDateStr(),
+            dischargeTime: disStatus === 'ongoing' ? undefined : disCheckOutTime || undefined,
+            dischargeNote: disNote.trim() || undefined,
+            status: disStatus,
+            followUpDate: disFollowDate || undefined,
+            followUpTime: disFollowDate ? disFollowTime || '10:30' : undefined,
+            followUpDoctor: disFollowDate ? (disFollowDoctor.trim() || ep.doctorName) : undefined,
+            followUpNote: disFollowDate ? (disFollowNote.trim() || undefined) : undefined,
+            followUpReminderEnabled: Boolean(disFollowDate && disFollowReminder),
+            followUpDone: false,
+            updatedAt: Date.now(),
+          }
+        : ep
+    );
+    setEpisodes(updated);
+    setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
+    setIsDischargeOpen(false);
+  };
+
+  const computeStayDurationDays = (start?: string, end?: string): number | null => {
+    if (!start || !end) return null;
+    const d1 = new Date(start);
+    const d2 = new Date(end);
+    if (isNaN(d1.getTime()) || isNaN(d2.getTime())) return null;
+    const diff = Math.round((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24));
+    return diff >= 0 ? diff + 1 : null;
   };
 
   const handleDeleteEpisode = (epId: string) => {
@@ -1019,6 +1156,66 @@ export function HospitalEpisodesModule() {
     return groups;
   }, [filteredEpisodes]);
 
+  const upcomingFollowUps = useMemo(() => {
+    const items: {
+      source: 'episode' | 'consult';
+      id: string;
+      patientName: string;
+      title: string;
+      doctorOrHospital: string;
+      followUpDate: string;
+      followUpTime: string;
+      note?: string;
+    }[] = [];
+
+    filteredEpisodes.forEach((ep) => {
+      if (ep.followUpDate && !ep.followUpDone) {
+        items.push({
+          source: 'episode',
+          id: ep.id,
+          patientName: ep.patientName,
+          title: ep.title,
+          doctorOrHospital: `${ep.followUpDoctor || ep.doctorName} (${ep.hospitalName})`,
+          followUpDate: ep.followUpDate,
+          followUpTime: ep.followUpTime || '10:30',
+          note: ep.followUpNote,
+        });
+      }
+    });
+
+    consultations
+      .filter((c) => selectedMemberFilter === 'ALL' || c.memberName === selectedMemberFilter)
+      .forEach((c) => {
+        if (c.followUpDate && !c.followUpDone) {
+          items.push({
+            source: 'consult',
+            id: c.id,
+            patientName: c.memberName,
+            title: c.reasonOrReportsShown || 'डॉक्टर परामर्श',
+            doctorOrHospital: `${c.doctorName} (${c.hospitalOrClinic})`,
+            followUpDate: c.followUpDate,
+            followUpTime: c.followUpTime || '10:30',
+            note: c.followUpNote,
+          });
+        }
+      });
+
+    return items.sort((a, b) => a.followUpDate.localeCompare(b.followUpDate));
+  }, [filteredEpisodes, consultations, selectedMemberFilter]);
+
+  const markFollowUpDoneFromBanner = (source: 'episode' | 'consult', id: string) => {
+    if (source === 'episode') {
+      setEpisodes((prev) =>
+        prev.map((ep) => (ep.id === id ? { ...ep, followUpDone: true, updatedAt: Date.now() } : ep))
+      );
+    } else {
+      setConsultations((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, followUpDone: true, updatedAt: Date.now() } : c))
+      );
+    }
+    setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
+  };
+
   return (
     <div className="space-y-4">
       {/* 1. MASTER BANNER & MEMBER PROFILE FILTER */}
@@ -1127,12 +1324,49 @@ export function HospitalEpisodesModule() {
         </div>
       </div>
 
-      {/* 2. HUB SECTION SWITCHER (Episodes vs Regular Medicines vs Routine Tests vs Global Pending Settlements) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-paper p-1.5 rounded-2xl border border-paper-dim shadow-xs">
+      {/* 1.5 UPCOMING DOCTOR CHECKUP / FOLLOW-UP BANNER (shown only when scheduled) */}
+      {upcomingFollowUps.length > 0 && (
+        <div className="bg-amber-500/10 border border-amber-500/35 rounded-2xl p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs font-bold text-amber-900">
+            <span className="flex items-center gap-1.5">
+              <BellRing size={14} className="text-amber-700" />
+              आगामी डॉक्टर चेकअप / फॉलो-अप ({upcomingFollowUps.length})
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {upcomingFollowUps.map((fu) => (
+              <div
+                key={`${fu.source}-${fu.id}`}
+                className="p-2 rounded-xl bg-paper border border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+              >
+                <div className="min-w-0">
+                  <span className="font-bold text-ink">
+                    📅 {fu.followUpDate} ({fu.followUpTime}) • {fu.patientName}
+                  </span>
+                  <span className="text-ink-muted block">
+                    🩺 {fu.doctorOrHospital} — {fu.title}
+                    {fu.note ? ` • 🎒 ${fu.note}` : ''}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => markFollowUpDoneFromBanner(fu.source, fu.id)}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 cursor-pointer shrink-0"
+                >
+                  ✓ चेकअप हो गया
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 2. HUB SECTION SWITCHER (Episodes vs Regular Medicines vs Routine Tests vs Caregivers/Other Drs vs Settlements) */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 bg-paper p-1.5 rounded-2xl border border-paper-dim shadow-xs">
         <button
           type="button"
           onClick={() => setHubTab('episodes')}
-          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1 ${
             hubTab === 'episodes' ? 'bg-navy text-gold shadow-xs' : 'text-ink-muted hover:text-ink'
           }`}
         >
@@ -1143,7 +1377,7 @@ export function HospitalEpisodesModule() {
         <button
           type="button"
           onClick={() => setHubTab('medicines')}
-          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1 ${
             hubTab === 'medicines' ? 'bg-navy text-gold shadow-xs' : 'text-ink-muted hover:text-ink'
           }`}
         >
@@ -1154,18 +1388,29 @@ export function HospitalEpisodesModule() {
         <button
           type="button"
           onClick={() => setHubTab('routine_tests')}
-          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1 ${
             hubTab === 'routine_tests' ? 'bg-navy text-gold shadow-xs' : 'text-ink-muted hover:text-ink'
           }`}
         >
           <TestTube2 size={14} />
-          <span>🧪 ताज़ा जाँच ({memberCumulativeSummary.testsCount})</span>
+          <span>🧪 जाँच रिपोर्ट ({memberCumulativeSummary.testsCount})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setHubTab('care_doctors')}
+          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1 ${
+            hubTab === 'care_doctors' ? 'bg-navy text-gold shadow-xs' : 'text-ink-muted hover:text-ink'
+          }`}
+        >
+          <Stethoscope size={14} />
+          <span>🧑‍⚕️ कम्पाउंडर / अन्य डॉ.</span>
         </button>
 
         <button
           type="button"
           onClick={() => setHubTab('settlements')}
-          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+          className={`py-2 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1 col-span-2 sm:col-span-1 ${
             hubTab === 'settlements' ? 'bg-navy text-gold shadow-xs' : 'text-ink-muted hover:text-ink'
           }`}
         >
@@ -1231,6 +1476,48 @@ export function HospitalEpisodesModule() {
         />
       )}
 
+      {hubTab === 'care_doctors' && (
+        <MedicalCaregiversPanel
+          members={members}
+          episodes={episodes}
+          selectedMemberName={selectedMemberFilter}
+          caregivers={caregivers}
+          consultations={consultations}
+          onSaveCaregiver={(cg) =>
+            setCaregivers((prev) =>
+              prev.some((x) => x.id === cg.id) ? prev.map((x) => (x.id === cg.id ? cg : x)) : [cg, ...prev]
+            )
+          }
+          onDeleteCaregiver={(id) => {
+            markSyncIdsDeleted([id]);
+            setCaregivers((prev) => prev.filter((x) => x.id !== id));
+          }}
+          onSaveConsultation={(c) =>
+            setConsultations((prev) =>
+              prev.some((x) => x.id === c.id) ? prev.map((x) => (x.id === c.id ? c : x)) : [c, ...prev]
+            )
+          }
+          onDeleteConsultation={(id) => {
+            markSyncIdsDeleted([id]);
+            setConsultations((prev) => prev.filter((x) => x.id !== id));
+          }}
+          onPreviewAttachment={setPreviewAttachment}
+          onAddFamilyExpense={(amount, note, date) => {
+            try {
+              addTransaction({
+                type: 'expense',
+                category: 'medical',
+                amount,
+                mode: 'offline',
+                note,
+                txn_date: date,
+                member_id: members[0]?.id || 'm-ankush',
+              });
+            } catch {}
+          }}
+        />
+      )}
+
       {hubTab === 'settlements' && (
         <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-3">
           <div>
@@ -1283,10 +1570,10 @@ export function HospitalEpisodesModule() {
 
       {hubTab === 'episodes' && (
         <div className="space-y-3">
-          {/* Episodes Switcher Pills (Shows all 2-3 episodes of selected member cleanly) */}
-          {filteredEpisodes.length > 0 && (
+          {/* Ongoing Episodes Pills (Active Treatments Always Clear at Top) */}
+          {ongoingEpisodes.length > 0 && (
             <div className="flex gap-2 overflow-x-auto pb-1 text-xs">
-              {filteredEpisodes.map((ep) => {
+              {ongoingEpisodes.map((ep) => {
                 const epTotal = computeEpisodeBillingSummary(ep).grandTotalCost;
                 const isSelected = activeEp?.id === ep.id;
                 return (
@@ -1305,11 +1592,64 @@ export function HospitalEpisodesModule() {
                       <span className="text-[10px] font-mono text-coral">₹{epTotal.toLocaleString('en-IN')}</span>
                     </div>
                     <div className="text-[9px] font-normal text-ink-muted">
-                      {ep.patientName} • {ep.startDate} • {ep.bills.length} बिल • {(ep.reports || []).length} रिपोर्ट
+                      🟢 चालू • {ep.patientName} • {ep.startDate} • {ep.bills.length} बिल • {(ep.reports || []).length} रिपोर्ट
                     </div>
                   </button>
                 );
               })}
+            </div>
+          )}
+
+          {/* Closed / Discharged Episodes Neat Collapsible Dropdown (Prevents Old Expense Clutter!) */}
+          {closedEpisodes.length > 0 && (
+            <div className="bg-paper border border-paper-dim rounded-2xl overflow-hidden shadow-2xs">
+              <button
+                type="button"
+                onClick={() => setShowClosedEpisodesDropdown(!showClosedEpisodesDropdown)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-ink hover:bg-paper-dim/30 cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <CheckCircle2 size={14} className="text-emerald-600" />
+                  ✅ पूर्ण / डिस्चार्ज हो चुके इलाज ({closedEpisodes.length}) — रिपोर्ट्स व पुराना रिकॉर्ड देखें
+                </span>
+                <span className="text-[11px] text-ink-muted flex items-center gap-1">
+                  {showClosedEpisodesDropdown ? 'छुपाएँ' : 'खोलें'}
+                  {showClosedEpisodesDropdown ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                </span>
+              </button>
+
+              {showClosedEpisodesDropdown && (
+                <div className="px-3 pb-3 pt-1 border-t border-paper-dim/60 flex flex-wrap gap-2 text-xs">
+                  {closedEpisodes.map((ep) => {
+                    const isSelected = activeEp?.id === ep.id;
+                    const stayDays = computeStayDurationDays(ep.startDate, ep.dischargeDate);
+                    return (
+                      <button
+                        key={ep.id}
+                        type="button"
+                        onClick={() => setSelectedEpId(ep.id)}
+                        className={`px-3 py-2 rounded-xl font-bold transition-all border text-left cursor-pointer ${
+                          isSelected
+                            ? 'bg-emerald-500/15 border-emerald-600 text-ink shadow-xs'
+                            : 'bg-paper-dim/20 border-paper-dim text-ink-muted hover:border-emerald-500/40'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>{ep.status === 'recovered' ? '✓' : '🏠'} {ep.title}</span>
+                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700">
+                            क्लोज़
+                          </span>
+                        </div>
+                        <div className="text-[9px] font-normal text-ink-muted mt-0.5">
+                          {ep.patientName} • {ep.startDate}
+                          {ep.dischargeDate ? ` ➔ ${ep.dischargeDate}` : ''}
+                          {stayDays ? ` (${stayDays} दिन)` : ''}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -1350,8 +1690,20 @@ export function HospitalEpisodesModule() {
                         मरीज़: <strong>{activeEp.patientName}</strong>
                       </span>
                       <span className="px-2 py-0.5 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[10px] font-bold rounded">
-                        {activeEp.startDate} {activeEp.dischargeDate ? `➔ ${activeEp.dischargeDate}` : ''}
+                        🟢 चेक-इन: {activeEp.startDate}{activeEp.checkInTime ? ` (${activeEp.checkInTime})` : ''}
+                        {activeEp.dischargeDate
+                          ? ` ➔ 🏠 चेक-आउट: ${activeEp.dischargeDate}${activeEp.dischargeTime ? ` (${activeEp.dischargeTime})` : ''}`
+                          : ''}
+                        {(() => {
+                          const d = computeStayDurationDays(activeEp.startDate, activeEp.dischargeDate);
+                          return d ? ` • ${d} दिन` : '';
+                        })()}
                       </span>
+                      {activeEp.followUpDate && !activeEp.followUpDone && (
+                        <span className="px-2 py-0.5 bg-amber-500/15 text-amber-900 text-[10px] font-bold rounded flex items-center gap-1">
+                          <BellRing size={10} /> अगला चेकअप: {activeEp.followUpDate} ({activeEp.followUpTime || '10:30'})
+                        </span>
+                      )}
                       {activeEp.expenseBearerType === 'individual_member' && activeEp.expenseBearerMemberName ? (
                         <span className="px-2 py-0.5 bg-emerald-500/15 text-emerald-800 text-[10px] font-bold rounded">
                           👤 अपना ज़िम्मा: {activeEp.expenseBearerMemberName} (वापस नहीं लेना)
@@ -1364,12 +1716,17 @@ export function HospitalEpisodesModule() {
                     </div>
                     <h3 className="text-sm sm:text-base font-bold text-ink mt-1">{activeEp.title}</h3>
                     <p className="text-xs text-ink-muted">
-                      अस्पताल: <strong>{activeEp.hospitalName}</strong> • डॉक्टर: <strong>{activeEp.doctorName}</strong>
+                      अस्पताल: <strong>{activeEp.hospitalName}</strong> • मुख्य डॉक्टर: <strong>{activeEp.doctorName}</strong>
                     </p>
+                    {activeEp.dischargeNote && (
+                      <p className="text-[11px] text-emerald-800 bg-emerald-500/10 px-2 py-1 rounded-lg mt-1">
+                        🏠 डिस्चार्ज नोट: {activeEp.dischargeNote}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-col items-end gap-1.5">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
                       <span
                         className={`px-2 py-0.5 rounded-lg text-[11px] font-bold ${
                           activeEp.status === 'recovered'
@@ -1385,6 +1742,18 @@ export function HospitalEpisodesModule() {
                           ? '🏠 डिस्चार्ज'
                           : '🩺 इलाज जारी'}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => openDischargeModal(activeEp)}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer ${
+                          activeEp.status === 'ongoing'
+                            ? 'bg-blue-600 text-white hover:bg-blue-700'
+                            : 'bg-amber-500/20 text-amber-900 hover:bg-amber-500/30'
+                        }`}
+                        title="चेक-इन / डिस्चार्ज चेक-आउट व अगला फॉलो-अप रिमाइंडर सेट करें"
+                      >
+                        <LogOut size={11} /> {activeEp.status === 'ongoing' ? 'डिस्चार्ज / फॉलो-अप' : 'चेक-आउट / फॉलो-अप'}
+                      </button>
                       <button
                         type="button"
                         onClick={openEditEpMeta}
@@ -1439,6 +1808,25 @@ export function HospitalEpisodesModule() {
                   </div>
                 </div>
 
+                {/* Episode Financial Totals & Advances (Auto-collapsed into a clean dropdown when Episode is Discharged/Closed!) */}
+                {activeEp.status !== 'ongoing' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowClosedEpExpenses(!showClosedEpExpenses)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper-dim/30 border border-paper-dim flex items-center justify-between gap-2 text-xs font-bold text-ink hover:bg-paper-dim/50 cursor-pointer"
+                  >
+                    <span>
+                      💰 इस क्लोज़ इलाज का खर्च सारांश (कुल ₹{activeEpTotals.billing.grandTotalCost.toLocaleString('en-IN')})
+                    </span>
+                    <span className="text-[10px] text-ink-muted flex items-center gap-1">
+                      {showClosedEpExpenses ? 'समेटें' : 'खोलकर देखें'}
+                      {showClosedEpExpenses ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                    </span>
+                  </button>
+                )}
+
+                {(activeEp.status === 'ongoing' || showClosedEpExpenses) && (
+                  <>
                 {/* Episode Quick Totals */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-paper-dim/60 text-center text-xs">
                   <div className="p-2 rounded-xl bg-paper-dim/25">
@@ -1596,9 +1984,11 @@ export function HospitalEpisodesModule() {
                     </p>
                   )}
                 </div>
+                  </>
+                )}
 
-                {/* Episode Internal 3 Tabs */}
-                <div className="grid grid-cols-3 gap-1.5 p-1 bg-paper-dim/40 rounded-xl text-xs font-bold">
+                {/* Episode Internal Tabs */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-paper-dim/40 rounded-xl text-xs font-bold">
                   <button
                     type="button"
                     onClick={() => setEpisodeInnerTab('bills')}
@@ -1615,7 +2005,16 @@ export function HospitalEpisodesModule() {
                       episodeInnerTab === 'reports' ? 'bg-paper text-ink shadow-xs' : 'text-ink-muted hover:text-ink'
                     }`}
                   >
-                    🔬 दिनांकवार रिपोर्ट ({(activeEp.reports || []).length})
+                    🔬 रिपोर्ट्स ({(activeEp.reports || []).length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEpisodeInnerTab('care')}
+                    className={`py-1.5 px-2 rounded-lg transition-all cursor-pointer ${
+                      episodeInnerTab === 'care' ? 'bg-paper text-ink shadow-xs' : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    🧑‍⚕️ कम्पाउंडर / अन्य डॉ.
                   </button>
                   <button
                     type="button"
@@ -1865,6 +2264,50 @@ export function HospitalEpisodesModule() {
                 </div>
               )}
 
+              {/* EPISODE INNER TAB 4: COMPOUNDER / NURSE & OTHER DOCTORS FOR THIS EPISODE */}
+              {episodeInnerTab === 'care' && (
+                <MedicalCaregiversPanel
+                  members={members}
+                  episodes={episodes}
+                  selectedMemberName={activeEp.patientName}
+                  caregivers={caregivers}
+                  consultations={consultations}
+                  lockEpisodeId={activeEp.id}
+                  onSaveCaregiver={(cg) =>
+                    setCaregivers((prev) =>
+                      prev.some((x) => x.id === cg.id) ? prev.map((x) => (x.id === cg.id ? cg : x)) : [cg, ...prev]
+                    )
+                  }
+                  onDeleteCaregiver={(id) => {
+                    markSyncIdsDeleted([id]);
+                    setCaregivers((prev) => prev.filter((x) => x.id !== id));
+                  }}
+                  onSaveConsultation={(c) =>
+                    setConsultations((prev) =>
+                      prev.some((x) => x.id === c.id) ? prev.map((x) => (x.id === c.id ? c : x)) : [c, ...prev]
+                    )
+                  }
+                  onDeleteConsultation={(id) => {
+                    markSyncIdsDeleted([id]);
+                    setConsultations((prev) => prev.filter((x) => x.id !== id));
+                  }}
+                  onPreviewAttachment={setPreviewAttachment}
+                  onAddFamilyExpense={(amount, note, date) => {
+                    try {
+                      addTransaction({
+                        type: 'expense',
+                        category: 'medical',
+                        amount,
+                        mode: 'offline',
+                        note,
+                        txn_date: date,
+                        member_id: members[0]?.id || 'm-ankush',
+                      });
+                    } catch {}
+                  }}
+                />
+              )}
+
               {/* EPISODE INNER TAB 3: PAYER BREAKDOWN & SETTLEMENTS */}
               {episodeInnerTab === 'payers' && (
                 <div className="bg-paper border border-paper-dim rounded-2xl p-4 shadow-sm space-y-3">
@@ -1996,7 +2439,7 @@ export function HospitalEpisodesModule() {
                   </select>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="block text-ink-muted font-bold mb-1">अस्पताल / क्लिनिक नाम</label>
                   <input
@@ -2009,12 +2452,21 @@ export function HospitalEpisodesModule() {
                   />
                 </div>
                 <div>
-                  <label className="block text-ink-muted font-bold mb-1">भर्ती / शुरू दिनांक</label>
+                  <label className="block text-ink-muted font-bold mb-1">भर्ती (चेक-इन) दिनांक</label>
                   <input
                     type="date"
                     value={epStartDate}
                     onChange={(e) => setEpStartDate(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  />
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">चेक-इन समय</label>
+                  <input
+                    type="time"
+                    value={epCheckInTime}
+                    onChange={(e) => setEpCheckInTime(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold"
                   />
                 </div>
               </div>
@@ -2270,6 +2722,14 @@ export function HospitalEpisodesModule() {
                 <X size={16} />
               </button>
             </div>
+
+            <HindiVoiceFillBar
+              hint='उदा. "1200 रुपये खून जांच व एक्सरे बिल"'
+              onParsed={(p) => {
+                if (p.amount) setBillAmount(p.amount);
+                if (p.cleanSummary) setBillTitle(p.cleanSummary);
+              }}
+            />
 
             <form onSubmit={handleSaveBill} className="space-y-3 text-xs">
               <div>
@@ -2538,6 +2998,14 @@ export function HospitalEpisodesModule() {
                 <X size={16} />
               </button>
             </div>
+
+            <HindiVoiceFillBar
+              hint='उदा. "ब्लड रिपोर्ट हीमोग्लोबिन 11.2 है"'
+              onParsed={(p) => {
+                if (p.cleanSummary && !repTitle) setRepTitle(p.cleanSummary);
+                else if (p.rawText) setRepFindings(p.rawText);
+              }}
+            />
 
             <form onSubmit={handleSaveDailyReport} className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-2">
@@ -2966,6 +3434,189 @@ export function HospitalEpisodesModule() {
                   className="flex-1 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-navy font-bold cursor-pointer"
                 >
                   🔀 एक एपिसोड में मिलाएं
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL 9: DISCHARGE / CHECK-IN-OUT & NEXT FOLLOW-UP       */}
+      {/* ======================================================== */}
+      {isDischargeOpen && activeEp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-3 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-ink">
+                  🏠 डिस्चार्ज (चेक-आउट) व अगला चेकअप / फॉलो-अप
+                </h3>
+                <p className="text-[10px] text-ink-muted">
+                  {activeEp.title} ({activeEp.patientName})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDischargeOpen(false)}
+                className="text-ink-muted hover:text-ink cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveDischarge} className="space-y-3 text-xs">
+              <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/25 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-ink">🟢 अस्पताल चेक-इन व चेक-आउट</span>
+                  {disStatus !== 'ongoing' && computeStayDurationDays(disCheckInDate, disCheckOutDate) && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-600 text-white">
+                      कुल भर्ती: {computeStayDurationDays(disCheckInDate, disCheckOutDate)} दिन
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-1">चेक-इन (भर्ती) तारीख</label>
+                    <input
+                      type="date"
+                      required
+                      value={disCheckInDate}
+                      onChange={(e) => setDisCheckInDate(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-1">चेक-इन समय</label>
+                    <input
+                      type="time"
+                      value={disCheckInTime}
+                      onChange={(e) => setDisCheckInTime(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim font-mono font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] text-ink-muted mb-1">इलाज की स्थिति</label>
+                  <select
+                    value={disStatus}
+                    onChange={(e) => setDisStatus(e.target.value as any)}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim font-semibold"
+                  >
+                    <option value="discharged">🏠 अस्पताल से डिस्चार्ज (इलाज क्लोज़ करें — खर्च समेटें)</option>
+                    <option value="recovered">✓ पूर्ण स्वस्थ (Recovered — क्लोज़ करें)</option>
+                    <option value="ongoing">🩺 अभी भर्ती जारी है (Ongoing)</option>
+                  </select>
+                </div>
+
+                {disStatus !== 'ongoing' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-ink-muted mb-1">डिस्चार्ज (चेक-आउट) तारीख</label>
+                      <input
+                        type="date"
+                        required
+                        value={disCheckOutDate}
+                        onChange={(e) => setDisCheckOutDate(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-ink-muted mb-1">चेक-आउट समय</label>
+                      <input
+                        type="time"
+                        value={disCheckOutTime}
+                        onChange={(e) => setDisCheckOutTime(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim font-mono font-bold"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[10px] text-ink-muted mb-1">डिस्चार्ज सलाह / मुख्य नोट (वैकल्पिक)</label>
+                  <input
+                    type="text"
+                    placeholder="उदा. टांके 7 दिन बाद खुलवाने हैं, भारी वजन न उठाएँ"
+                    value={disNote}
+                    onChange={(e) => setDisNote(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim"
+                  />
+                </div>
+              </div>
+
+              {/* Next Follow-up Checkup Scheduling & Alarm */}
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/35 space-y-2">
+                <span className="text-[11px] font-bold text-ink block">
+                  📅 वापस चेकअप / फॉलो-अप की तारीख व रिमाइंडर सेट करें:
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-1">फॉलो-अप दिनांक</label>
+                    <input
+                      type="date"
+                      value={disFollowDate}
+                      onChange={(e) => setDisFollowDate(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-ink-muted mb-1">जाने का समय</label>
+                    <input
+                      type="time"
+                      value={disFollowTime}
+                      onChange={(e) => setDisFollowTime(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim font-mono font-bold"
+                    />
+                  </div>
+                </div>
+                {disFollowDate && (
+                  <>
+                    <input
+                      type="text"
+                      placeholder="किस डॉक्टर को दिखाना है? (उदा. डॉ. शर्मा)"
+                      value={disFollowDoctor}
+                      onChange={(e) => setDisFollowDoctor(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim"
+                    />
+                    <input
+                      type="text"
+                      placeholder="क्या साथ ले जाना है / निर्देश (उदा. टांके की पट्टी, पुरानी रिपोर्ट)"
+                      value={disFollowNote}
+                      onChange={(e) => setDisFollowNote(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-paper border border-paper-dim"
+                    />
+                    <label className="flex items-center gap-2 cursor-pointer text-[11px] font-bold text-amber-900">
+                      <input
+                        type="checkbox"
+                        checked={disFollowReminder}
+                        onChange={(e) => setDisFollowReminder(e.target.checked)}
+                        className="rounded text-amber-600"
+                      />
+                      <span>🔔 1 दिन पहले शाम व चेकअप वाले दिन सुबह रिमाइंडर अलार्म/आवाज़ से याद दिलाएं</span>
+                    </label>
+                  </>
+                )}
+              </div>
+
+              <p className="text-[10px] text-emerald-800 bg-emerald-500/10 p-2 rounded-lg font-medium">
+                💡 डिस्चार्ज/क्लोज़ करने के बाद इसके पुराने बिल व खर्च ड्रॉपडाउन में सिमट जाएंगे — आपकी रिपोर्ट्स, नियमित दवाइयाँ व अलार्म पहले जैसे चलते रहेंगे।
+              </p>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsDischargeOpen(false)}
+                  className="flex-1 py-2 rounded-xl bg-paper-dim text-ink font-semibold cursor-pointer"
+                >
+                  रद्द करें
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2 rounded-xl bg-gold text-navy font-bold hover:bg-gold-light cursor-pointer"
+                >
+                  सेव करें ✓
                 </button>
               </div>
             </form>

@@ -19,6 +19,84 @@ const MEDS_KEY = 'fwa_member_medicines_v1';
 const SETTINGS_KEY = 'fwa_medicine_alarm_settings_v1';
 const SNOOZE_KEY = 'fwa_medicine_snoozes_v1';
 
+interface FollowUpReminderPayload {
+  source: 'episode' | 'consult';
+  id: string;
+  patientName: string;
+  title: string;
+  doctorOrHospital: string;
+  followUpDate: string;
+  followUpTime: string;
+  note?: string;
+  isEveReminder?: boolean;
+}
+
+const EPISODES_KEY = 'fwa_hospital_episodes_v1';
+const CONSULTS_KEY = 'fwa_medical_consultations_v1';
+
+function readDueFollowUps(): FollowUpReminderPayload[] {
+  const list: FollowUpReminderPayload[] = [];
+  try {
+    const epRaw = localStorage.getItem(EPISODES_KEY);
+    if (epRaw) {
+      const eps = JSON.parse(epRaw);
+      if (Array.isArray(eps)) {
+        eps.forEach((ep: any) => {
+          if (ep?.followUpDate && ep.followUpReminderEnabled !== false && !ep.followUpDone) {
+            list.push({
+              source: 'episode',
+              id: ep.id,
+              patientName: ep.patientName || 'सदस्य',
+              title: ep.title || 'अस्पताल चेकअप',
+              doctorOrHospital: `${ep.followUpDoctor || ep.doctorName || 'डॉक्टर'} (${ep.hospitalName || ''})`,
+              followUpDate: ep.followUpDate,
+              followUpTime: ep.followUpTime || '10:30',
+              note: ep.followUpNote,
+            });
+          }
+        });
+      }
+    }
+  } catch {}
+  try {
+    const cRaw = localStorage.getItem(CONSULTS_KEY);
+    if (cRaw) {
+      const cons = JSON.parse(cRaw);
+      if (Array.isArray(cons)) {
+        cons.forEach((c: any) => {
+          if (c?.followUpDate && c.followUpReminderEnabled !== false && !c.followUpDone) {
+            list.push({
+              source: 'consult',
+              id: c.id,
+              patientName: c.memberName || 'सदस्य',
+              title: c.reasonOrReportsShown || 'डॉक्टर फॉलो-अप',
+              doctorOrHospital: `${c.doctorName || 'डॉक्टर'} (${c.hospitalOrClinic || ''})`,
+              followUpDate: c.followUpDate,
+              followUpTime: c.followUpTime || '10:30',
+              note: c.followUpNote,
+            });
+          }
+        });
+      }
+    }
+  } catch {}
+  return list;
+}
+
+function getLocalTomorrowDateStr(): string {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getFollowUpMorningReminderHHMM(apptTime: string): string {
+  const [hh, mm] = (apptTime || '10:30').split(':').map(Number);
+  if (isNaN(hh) || isNaN(mm)) return '08:30';
+  const apptMins = hh * 60 + mm;
+  const targetMins = Math.max(7 * 60, Math.min(8 * 60 + 30, apptMins - 90));
+  return `${String(Math.floor(targetMins / 60)).padStart(2, '0')}:${String(targetMins % 60).padStart(2, '0')}`;
+}
+
 interface SnoozeEntry {
   key: string; // `${memberName}::${slotKey}`
   memberName: string;
@@ -291,10 +369,32 @@ function syncNativeAndroidAlarms(
       } catch {}
     }
   });
+
+  // Schedule upcoming Follow-up Doctor Checkup reminders (day-before evening + morning of visit)
+  const followUps = readDueFollowUps();
+  followUps.forEach((fu, idx) => {
+    const [y, m, d] = fu.followUpDate.split('-').map(Number);
+    if (!y || !m || !d) return;
+    const remHHMM = getFollowUpMorningReminderHHMM(fu.followUpTime);
+    const [rh, rm] = remHHMM.split(':').map(Number);
+    const sameDayTarget = new Date(y, m - 1, d, rh || 8, rm || 30, 0, 0);
+    if (sameDayTarget.getTime() > Date.now() + 15000) {
+      try {
+        bridge.scheduleMedicineAlarm(
+          7600 + (idx % 20),
+          sameDayTarget.getTime(),
+          `📅 आज डॉक्टर चेकअप है (${fu.patientName})`,
+          `नमस्ते ${fu.patientName} जी, आज ${fu.followUpTime} बजे ${fu.doctorOrHospital} के पास फॉलो-अप चेकअप है। पुरानी रिपोर्ट्स साथ ले जाना न भूलें।`,
+          true
+        );
+      } catch {}
+    }
+  });
 }
 
 export function MedicineAlarmController() {
   const [activeRing, setActiveRing] = useState<ActiveRingPayload | null>(null);
+  const [activeFollowUp, setActiveFollowUp] = useState<FollowUpReminderPayload | null>(null);
   const [callAnswered, setCallAnswered] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [cutReminderContext, setCutReminderContext] = useState<{
@@ -560,6 +660,27 @@ export function MedicineAlarmController() {
       if (firstDue) {
         sessionStorage.setItem(`fwa_med_fired_${firstDue.key}`, '1');
         startRinging(firstDue);
+        return;
+      }
+
+      // 3. Check Follow-up Checkup Reminders (day-before 19:30 OR same-day morning / pre-visit)
+      const tomorrowStr = getLocalTomorrowDateStr();
+      const followUps = readDueFollowUps();
+      for (const fu of followUps) {
+        const morningHHMM = getFollowUpMorningReminderHHMM(fu.followUpTime);
+        const isTodayTrigger = fu.followUpDate === todayStr && (nowHHMM === morningHHMM || nowHHMM === fu.followUpTime);
+        const isEveTrigger = fu.followUpDate === tomorrowStr && nowHHMM === '19:30';
+        if (!isTodayTrigger && !isEveTrigger) continue;
+
+        const fuKey = `fwa_fu_fired_${fu.id}_${todayStr}_${nowHHMM}`;
+        if (sessionStorage.getItem(fuKey)) continue;
+        sessionStorage.setItem(fuKey, '1');
+        setActiveFollowUp({ ...fu, isEveReminder: isEveTrigger });
+        playHighVolumeToneBurst(settings.highVolume !== false);
+        speakAlertHindi(
+          `नमस्ते ${fu.patientName} जी, ${isEveTrigger ? 'कल' : 'आज'} ${fu.followUpTime} बजे ${fu.doctorOrHospital} के पास आपका फॉलो-अप चेकअप है। कृपया सभी पुरानी रिपोर्ट्स व फाइल तैयार रखें।`
+        );
+        break;
       }
     };
 
@@ -864,6 +985,29 @@ export function MedicineAlarmController() {
     setTimeout(() => setToastMsg(null), 5000);
   };
 
+  const handleCompleteFollowUp = (fu: FollowUpReminderPayload) => {
+    stopRingSound();
+    try {
+      const storageKey = fu.source === 'episode' ? EPISODES_KEY : CONSULTS_KEY;
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          const updated = arr.map((item: any) =>
+            item?.id === fu.id ? { ...item, followUpDone: true, updatedAt: Date.now() } : item
+          );
+          localStorage.setItem(storageKey, JSON.stringify(updated));
+          window.dispatchEvent(new Event('fwa-cloud-data-merged'));
+          window.dispatchEvent(new Event('fwa-local-data-changed'));
+          window.dispatchEvent(new Event('fwa-medicine-updated'));
+        }
+      }
+    } catch {}
+    setActiveFollowUp(null);
+    setToastMsg(`✅ ${fu.patientName} का फॉलो-अप चेकअप पूर्ण दर्ज हो गया।`);
+    setTimeout(() => setToastMsg(null), 4500);
+  };
+
   const beforeMealMeds = activeRing
     ? activeRing.medicines.filter((m) => m.mealRelation === 'before_meal')
     : [];
@@ -902,6 +1046,51 @@ export function MedicineAlarmController() {
           >
             <X size={14} />
           </button>
+        </div>
+      )}
+
+      {activeFollowUp && !activeRing && (
+        <div className="fixed inset-0 z-[88] flex items-center justify-center p-3 bg-navy-dark/80 backdrop-blur-sm animate-in fade-in">
+          <div className="w-full max-w-md bg-paper rounded-3xl border-2 border-amber-400 shadow-2xl overflow-hidden">
+            <div className="bg-navy text-paper p-4 text-center space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/20 text-amber-300 text-[11px] font-bold">
+                <BellRing size={13} className="animate-bounce" />
+                {activeFollowUp.isEveReminder ? '📅 कल का डॉक्टर फॉलो-अप रिमाइंडर' : '📅 आज डॉक्टर चेकअप / फॉलो-अप रिमाइंडर'}
+              </span>
+              <h3 className="text-base font-bold font-serif">{activeFollowUp.patientName}</h3>
+              <p className="text-xs text-gold-soft">
+                तारीख: {activeFollowUp.followUpDate} • समय: {activeFollowUp.followUpTime}
+              </p>
+            </div>
+            <div className="p-4 space-y-2.5 text-xs">
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-1">
+                <p className="font-bold text-ink">🩺 डॉक्टर / अस्पताल: {activeFollowUp.doctorOrHospital}</p>
+                <p className="text-ink-muted">📋 विषय: {activeFollowUp.title}</p>
+                {activeFollowUp.note && (
+                  <p className="text-amber-900 font-semibold">🎒 निर्देश: {activeFollowUp.note}</p>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCompleteFollowUp(activeFollowUp)}
+                  className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  ✅ चेकअप हो गया (बंद करें)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopRingSound();
+                    setActiveFollowUp(null);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-paper-dim text-ink font-bold cursor-pointer"
+                >
+                  अभी ठीक है
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
