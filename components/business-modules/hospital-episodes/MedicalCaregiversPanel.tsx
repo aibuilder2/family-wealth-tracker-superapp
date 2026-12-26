@@ -243,22 +243,64 @@ export function MedicalCaregiversPanel({
     });
   };
 
+  const getPrevDayIso = (isoStr: string): string => {
+    const [y, m, d] = isoStr.split('-').map(Number);
+    if (!y || !m || !d) return isoStr;
+    const dt = new Date(y, m - 1, d);
+    dt.setDate(dt.getDate() - 1);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  };
+
+  const enumerateCalendarDays = (startIso: string, endIso: string): string[] => {
+    const [sy, sm, sd] = (startIso || '').split('-').map(Number);
+    const [ey, em, ed] = (endIso || '').split('-').map(Number);
+    if (!sy || !sm || !sd || !ey || !em || !ed) return [];
+    const cur = new Date(sy, sm - 1, sd);
+    const end = new Date(ey, em - 1, ed);
+    if (cur.getTime() > end.getTime()) return [];
+    const days: string[] = [];
+    let guard = 0;
+    while (cur.getTime() <= end.getTime() && guard < 730) {
+      days.push(
+        `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`
+      );
+      cur.setDate(cur.getDate() + 1);
+      guard++;
+    }
+    return days;
+  };
+
   const handleSetCaregiverStatus = (
     cg: MedicalCaregiverService,
     nextStatus: 'active' | 'hold' | 'closed'
   ) => {
+    const todayIso = getLocalTodayDateStr();
     if (nextStatus === 'closed') {
       const now = new Date();
       setClosingCgTarget(cg);
-      setCloseDateInput(getLocalTodayDateStr());
+      setCloseDateInput(todayIso);
       setCloseTimeInput(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
       return;
     }
+
+    let nextLog = { ...(cg.attendanceLog || {}) };
+    if (nextStatus === 'active' && cg.status === 'hold' && cg.holdSinceDate) {
+      // Preserve hold gap days as ₹0 hold in attendanceLog before resuming auto-present today
+      const yesterday = getPrevDayIso(todayIso);
+      enumerateCalendarDays(cg.holdSinceDate, yesterday).forEach((dKey) => {
+        if (!nextLog[dKey]) {
+          nextLog[dKey] = { status: 'hold', amountCharged: 0, updatedAt: Date.now() };
+        }
+      });
+    }
+
     onSaveCaregiver({
       ...cg,
       status: nextStatus,
+      holdSinceDate: nextStatus === 'hold' ? (cg.holdSinceDate || todayIso) : undefined,
       endDate: undefined,
       closingTime: undefined,
+      attendanceLog: nextLog,
       updatedAt: Date.now(),
     });
   };
@@ -341,11 +383,39 @@ export function MedicalCaregiversPanel({
 
   const computeCgTotals = (cg: MedicalCaregiverService) => {
     const entries = cg.entries || [];
-    const attValues = Object.values(cg.attendanceLog || {});
-    const attendanceWages = attValues.reduce((s, a) => s + Number(a?.amountCharged || 0), 0);
-    const presentDays = attValues.filter((a) => a?.status === 'present').length;
-    const halfDays = attValues.filter((a) => a?.status === 'half_day').length;
-    const absentDays = attValues.filter((a) => a?.status === 'absent').length;
+    const todayIso = getLocalTodayDateStr();
+    const rawEnd =
+      cg.status === 'closed' && cg.endDate
+        ? cg.endDate < todayIso
+          ? cg.endDate
+          : todayIso
+        : cg.status === 'hold' && cg.holdSinceDate
+        ? getPrevDayIso(cg.holdSinceDate) < todayIso
+          ? getPrevDayIso(cg.holdSinceDate)
+          : todayIso
+        : todayIso;
+
+    const activeSpanDays = enumerateCalendarDays(cg.startDate || todayIso, rawEnd);
+    const log = cg.attendanceLog || {};
+
+    let presentDays = 0;
+    let halfDays = 0;
+    let absentDays = 0;
+
+    activeSpanDays.forEach((dKey) => {
+      const rec = log[dKey];
+      if (rec?.status === 'absent') absentDays++;
+      else if (rec?.status === 'hold') {
+        // Hold days charge ₹0
+      } else if (rec?.status === 'half_day') halfDays++;
+      else presentDays++; // Exception-only: every unmarked day counts Present automatically!
+    });
+
+    const rate = Number(cg.agreedRate || 0);
+    const attendanceWages =
+      cg.rateType === 'monthly'
+        ? Math.round((presentDays + halfDays * 0.5) * (rate / 30))
+        : presentDays * rate + halfDays * Math.round(rate / 2);
 
     const manualWages = entries
       .filter((e) => e.kind === 'wage_visit')
@@ -620,11 +690,11 @@ export function MedicalCaregiversPanel({
                       </div>
                     </div>
 
-                    {/* 1-Tap Daily Attendance Bar (Active & Hold caregivers) */}
+                    {/* Exception-Only Auto Attendance Bar (Auto-Present unless Absent / Half-Day marked!) */}
                     {cg.status !== 'closed' && (
                       <div className="mx-3 mb-2 p-2 rounded-xl bg-paper-dim/25 border border-paper-dim/70 flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                        <div className="flex items-center gap-1.5 font-bold text-ink">
-                          <span>📋 हाज़िरी:</span>
+                        <div className="flex flex-wrap items-center gap-1.5 font-bold text-ink">
+                          <span className="text-emerald-700">✨ ऑटो हाज़िरी चालू (सिर्फ़ छुट्टी/हाफ पर दबाएं):</span>
                           <input
                             type="date"
                             value={selectedAttDate}
@@ -638,14 +708,14 @@ export function MedicalCaregiversPanel({
                         <div className="flex flex-wrap items-center gap-1 font-bold">
                           <button
                             type="button"
-                            onClick={() => handleMarkAttendance(cg, selectedAttDate, 'present')}
+                            onClick={() => handleMarkAttendance(cg, selectedAttDate, 'absent')}
                             className={`px-2 py-1 rounded-lg border cursor-pointer ${
-                              selectedAttRecord?.status === 'present'
-                                ? 'bg-emerald-600 text-white border-emerald-700'
-                                : 'bg-paper text-emerald-800 border-emerald-500/30 hover:bg-emerald-500/15'
+                              selectedAttRecord?.status === 'absent'
+                                ? 'bg-rose-600 text-white border-rose-700'
+                                : 'bg-paper text-rose-700 border-rose-500/30 hover:bg-rose-500/15'
                             }`}
                           >
-                            ✅ आए ({cg.rateType === 'monthly' ? 'तय' : `₹${cg.agreedRate}`})
+                            ❌ नहीं आए (छुट्टी ₹0)
                           </button>
                           <button
                             type="button"
@@ -656,19 +726,20 @@ export function MedicalCaregiversPanel({
                                 : 'bg-paper text-amber-800 border-amber-500/30 hover:bg-amber-500/15'
                             }`}
                           >
-                            🌓 हाफ
+                            🌓 हाफ डे
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleMarkAttendance(cg, selectedAttDate, 'absent')}
-                            className={`px-2 py-1 rounded-lg border cursor-pointer ${
-                              selectedAttRecord?.status === 'absent'
-                                ? 'bg-rose-600 text-white border-rose-700'
-                                : 'bg-paper text-rose-700 border-rose-500/30 hover:bg-rose-500/15'
-                            }`}
-                          >
-                            ❌ नहीं आए (₹0)
-                          </button>
+                          {(selectedAttRecord?.status === 'absent' ||
+                            selectedAttRecord?.status === 'half_day' ||
+                            selectedAttRecord?.status === 'hold') && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveAttendance(cg, selectedAttDate)}
+                              className="px-2 py-1 rounded-lg border bg-emerald-600 text-white border-emerald-700 cursor-pointer hover:bg-emerald-700"
+                              title="छुट्टी/हाफ हटाकर वापस पूरा दिन उपस्थित मानें"
+                            >
+                              ✅ आए (वापस मानें)
+                            </button>
+                          )}
                         </div>
                       </div>
                     )}
@@ -715,7 +786,7 @@ export function MedicalCaregiversPanel({
                           </div>
                         </div>
 
-                        {/* Recent Attendance History Chips */}
+                        {/* Exception / Hold Attendance History Chips */}
                         {recentAttDates.length > 0 && (
                           <div className="flex flex-wrap gap-1 pt-0.5">
                             {recentAttDates.slice(0, 14).map(([dKey, rec]) => (
@@ -726,11 +797,24 @@ export function MedicalCaregiversPanel({
                                     ? 'bg-emerald-500/10 text-emerald-800 border-emerald-500/25'
                                     : rec.status === 'half_day'
                                     ? 'bg-amber-500/15 text-amber-900 border-amber-500/30'
+                                    : rec.status === 'hold'
+                                    ? 'bg-slate-500/15 text-slate-700 border-slate-500/30'
                                     : 'bg-rose-500/10 text-rose-700 border-rose-500/25'
                                 }`}
                               >
-                                {rec.status === 'present' ? '✅' : rec.status === 'half_day' ? '🌓' : '❌'} {dKey}
-                                {rec.amountCharged > 0 ? ` (₹${rec.amountCharged})` : ' (₹0)'}
+                                {rec.status === 'present'
+                                  ? '✅'
+                                  : rec.status === 'half_day'
+                                  ? '🌓'
+                                  : rec.status === 'hold'
+                                  ? '⏸️'
+                                  : '❌'}{' '}
+                                {dKey}
+                                {rec.status === 'absent' || rec.status === 'hold'
+                                  ? ' (₹0)'
+                                  : rec.status === 'half_day'
+                                  ? ' (हाफ)'
+                                  : ''}
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveAttendance(cg, dKey)}

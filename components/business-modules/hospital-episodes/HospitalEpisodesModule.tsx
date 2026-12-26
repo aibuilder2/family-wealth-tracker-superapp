@@ -1371,6 +1371,7 @@ export function HospitalEpisodesModule() {
         updatedCg = {
           ...updatedCg,
           status: nextSt,
+          holdSinceDate: nextSt === 'hold' ? (existingCg.holdSinceDate || todayStr) : undefined,
           endDate: nextSt === 'closed' ? todayStr : undefined,
           closingTime: nextSt === 'closed' ? nowHHMM : undefined,
         };

@@ -291,6 +291,7 @@ export interface MedicalCaregiverService {
   episodeTitle?: string;
   startDate: string; // Joining Date (YYYY-MM-DD)
   joiningTime?: string; // Joining Time (HH:MM)
+  holdSinceDate?: string; // Date Temporary Hold started (YYYY-MM-DD)
   endDate?: string; // Closing Date (YYYY-MM-DD)
   closingTime?: string; // Closing Time (HH:MM)
   status: 'active' | 'hold' | 'closed';
