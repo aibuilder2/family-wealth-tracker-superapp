@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  PhoneCall, BellRing, CheckCircle2, Clock, Volume2, X, Pill, Utensils, Mic, MicOff
+  PhoneCall, PhoneOff, BellRing, CheckCircle2, Clock, Volume2, X, Pill, Utensils, Mic, MicOff
 } from 'lucide-react';
 import {
   DEFAULT_TIMETABLE_SETTINGS,
@@ -239,6 +239,12 @@ export function MedicineAlarmController() {
   const [activeRing, setActiveRing] = useState<ActiveRingPayload | null>(null);
   const [callAnswered, setCallAnswered] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [cutReminderContext, setCutReminderContext] = useState<{
+    memberName: string;
+    slotKey: MedicineSlotKey;
+    medIds: string[];
+    mode: MedicineAlertMode;
+  } | null>(null);
   const [isListeningVoice, setIsListeningVoice] = useState(false);
   const [heardText, setHeardText] = useState('');
   const ringIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -738,8 +744,56 @@ export function MedicineAlarmController() {
     const nextDt = new Date(triggerAt);
     const hhmm = nextDt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
     setActiveRing(null);
+    setCutReminderContext(null);
     setToastMsg(`⏳ ठीक है! ठीक 30 मिनट बाद (${hhmm} पर) दोबारा कॉल / अलार्म आएगा।`);
     setTimeout(() => setToastMsg(null), 5500);
+  };
+
+  const handleCutCall = () => {
+    if (!activeRing) return;
+    callInteractedRef.current = true;
+    stopRingSound();
+
+    const snoozeKey = `${activeRing.memberName}::${activeRing.slotKey}`;
+    const snoozes = readSnoozes().filter((s) => s.key !== snoozeKey);
+    localStorage.setItem(SNOOZE_KEY, JSON.stringify(snoozes));
+    window.dispatchEvent(new Event('fwa-medicine-updated'));
+
+    const ctx = {
+      memberName: activeRing.memberName,
+      slotKey: activeRing.slotKey,
+      medIds: activeRing.medicines.map((m) => m.id),
+      mode: activeRing.mode,
+    };
+    setActiveRing(null);
+    setCutReminderContext(ctx);
+    setToastMsg('📵 कॉल काट दी गई — इस स्लॉट का रिमाइंडर अभी बंद किया गया।');
+    setTimeout(() => {
+      setToastMsg(null);
+      setCutReminderContext(null);
+    }, 8000);
+  };
+
+  const handleScheduleCutFollowUp15m = () => {
+    if (!cutReminderContext) return;
+    const triggerAt = Date.now() + 15 * 60 * 1000;
+    const snoozeKey = `${cutReminderContext.memberName}::${cutReminderContext.slotKey}`;
+    const snoozes = readSnoozes().filter((s) => s.key !== snoozeKey);
+    snoozes.push({
+      key: snoozeKey,
+      memberName: cutReminderContext.memberName,
+      slotKey: cutReminderContext.slotKey,
+      triggerAt,
+      medIds: cutReminderContext.medIds,
+      mode: cutReminderContext.mode,
+    });
+    localStorage.setItem(SNOOZE_KEY, JSON.stringify(snoozes));
+    window.dispatchEvent(new Event('fwa-medicine-updated'));
+
+    const hhmm = new Date(triggerAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    setCutReminderContext(null);
+    setToastMsg(`⏳ ठीक है! अब 15 मिनट बाद (${hhmm} पर) फिर कॉल आएगा।`);
+    setTimeout(() => setToastMsg(null), 5000);
   };
 
   const beforeMealMeds = activeRing
@@ -758,8 +812,26 @@ export function MedicineAlarmController() {
     <>
       {toastMsg && (
         <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] max-w-sm w-[92%] px-4 py-3 rounded-2xl bg-navy text-paper border border-gold/50 shadow-2xl text-xs font-bold flex items-center justify-between gap-2 animate-in fade-in">
-          <span>{toastMsg}</span>
-          <button type="button" onClick={() => setToastMsg(null)} className="text-gold shrink-0 cursor-pointer">
+          <div className="space-y-1.5 min-w-0 flex-1">
+            <span className="block">{toastMsg}</span>
+            {cutReminderContext && (
+              <button
+                type="button"
+                onClick={handleScheduleCutFollowUp15m}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 text-navy text-[10px] font-bold hover:bg-amber-400 cursor-pointer"
+              >
+                ⏳ 15 मिनट बाद फिर याद दिलाएं?
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setToastMsg(null);
+              setCutReminderContext(null);
+            }}
+            className="text-gold shrink-0 cursor-pointer"
+          >
             <X size={14} />
           </button>
         </div>
@@ -794,7 +866,7 @@ export function MedicineAlarmController() {
                 </p>
               )}
 
-              <div className="flex justify-center gap-2 pt-1">
+              <div className="flex flex-wrap justify-center gap-2 pt-1">
                 {!callAnswered && activeRing.mode !== 'alarm' ? (
                   <button
                     type="button"
@@ -812,6 +884,13 @@ export function MedicineAlarmController() {
                     <Volume2 size={13} /> बोलकर फिर से सुनाएँ
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={handleCutCall}
+                  className="px-3.5 py-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-md cursor-pointer"
+                >
+                  <PhoneOff size={14} /> 📵 कॉल काटें
+                </button>
               </div>
             </div>
 
