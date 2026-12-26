@@ -3,12 +3,14 @@
 import React, { useState } from 'react';
 import {
   Stethoscope, UserCheck, Plus, Trash2, CheckCircle2, Calendar,
-  Eye, X, Banknote, ShoppingBag, Phone, BellRing, ChevronDown, ChevronUp, MapPin
+  Eye, X, Banknote, ShoppingBag, Phone, BellRing, ChevronDown, ChevronUp, MapPin, Edit3, PauseCircle
 } from 'lucide-react';
 import { Mono } from '@/components/ui/Mono';
 import { Member } from '@/types';
 import { StoredMediaAttachment } from '@/lib/utils/mediaStorage';
 import {
+  CaregiverAttendanceRecord,
+  CaregiverAttendanceStatus,
   CaregiverEntryKind,
   CaregiverRateType,
   CaregiverRoleType,
@@ -68,9 +70,11 @@ export function MedicalCaregiversPanel({
 }: MedicalCaregiversPanelProps) {
   const [subTab, setSubTab] = useState<'caregivers' | 'consultations'>(initialSubTab);
   const [expandedCgIds, setExpandedCgIds] = useState<Record<string, boolean>>({});
+  const [attDateByCg, setAttDateByCg] = useState<Record<string, string>>({});
 
-  // Add Compounder / Nurse Modal
+  // Add / Edit Compounder / Nurse Modal
   const [isAddCgOpen, setIsAddCgOpen] = useState(false);
+  const [editingCgId, setEditingCgId] = useState<string | null>(null);
   const [cgName, setCgName] = useState('');
   const [cgPhone, setCgPhone] = useState('');
   const [cgRole, setCgRole] = useState<CaregiverRoleType>('compounder');
@@ -80,6 +84,16 @@ export function MedicalCaregiversPanel({
     selectedMemberName !== 'ALL' ? selectedMemberName : (members[0]?.name || 'सदस्य')
   );
   const [cgEpisodeId, setCgEpisodeId] = useState(lockEpisodeId || '');
+  const [cgStartDate, setCgStartDate] = useState(() => getLocalTodayDateStr());
+  const [cgJoiningTime, setCgJoiningTime] = useState('09:00');
+  const [cgStatusEdit, setCgStatusEdit] = useState<'active' | 'hold' | 'closed'>('active');
+  const [cgEndDate, setCgEndDate] = useState(() => getLocalTodayDateStr());
+  const [cgClosingTime, setCgClosingTime] = useState('18:00');
+
+  // Close Caregiver Modal (quick completion date & time capture)
+  const [closingCgTarget, setClosingCgTarget] = useState<MedicalCaregiverService | null>(null);
+  const [closeDateInput, setCloseDateInput] = useState(() => getLocalTodayDateStr());
+  const [closeTimeInput, setCloseTimeInput] = useState('18:00');
 
   // Add Visit Wage / Extra Item / Payment Modal for a specific Caregiver
   const [entryTargetCg, setEntryTargetCg] = useState<MedicalCaregiverService | null>(null);
@@ -125,15 +139,37 @@ export function MedicalCaregiversPanel({
     .slice()
     .sort((a, b) => b.date.localeCompare(a.date));
 
-  const openAddCaregiverModal = () => {
-    const defMember = selectedMemberName !== 'ALL' ? selectedMemberName : (members[0]?.name || 'सदस्य');
-    setCgName('');
-    setCgPhone('');
-    setCgRole('compounder');
-    setCgRateType('per_day');
-    setCgRate(500);
-    setCgMemberName(defMember);
-    setCgEpisodeId(lockEpisodeId || episodes.find((e) => e.patientName === defMember)?.id || '');
+  const openAddCaregiverModal = (existing?: MedicalCaregiverService) => {
+    if (existing) {
+      setEditingCgId(existing.id);
+      setCgName(existing.caregiverName);
+      setCgPhone(existing.phone || '');
+      setCgRole(existing.role);
+      setCgRateType(existing.rateType);
+      setCgRate(existing.agreedRate);
+      setCgMemberName(existing.memberName);
+      setCgEpisodeId(existing.episodeId || '');
+      setCgStartDate(existing.startDate || getLocalTodayDateStr());
+      setCgJoiningTime(existing.joiningTime || '09:00');
+      setCgStatusEdit(existing.status || 'active');
+      setCgEndDate(existing.endDate || getLocalTodayDateStr());
+      setCgClosingTime(existing.closingTime || '18:00');
+    } else {
+      setEditingCgId(null);
+      const defMember = selectedMemberName !== 'ALL' ? selectedMemberName : (members[0]?.name || 'सदस्य');
+      setCgName('');
+      setCgPhone('');
+      setCgRole('compounder');
+      setCgRateType('per_day');
+      setCgRate(500);
+      setCgMemberName(defMember);
+      setCgEpisodeId(lockEpisodeId || episodes.find((e) => e.patientName === defMember)?.id || '');
+      setCgStartDate(getLocalTodayDateStr());
+      setCgJoiningTime('09:00');
+      setCgStatusEdit('active');
+      setCgEndDate(getLocalTodayDateStr());
+      setCgClosingTime('18:00');
+    }
     setIsAddCgOpen(true);
   };
 
@@ -141,8 +177,9 @@ export function MedicalCaregiversPanel({
     e.preventDefault();
     if (!cgName.trim()) return;
     const ep = episodes.find((x) => x.id === cgEpisodeId);
-    const created: MedicalCaregiverService = {
-      id: `cg-${Date.now()}`,
+    const existing = editingCgId ? caregivers.find((x) => x.id === editingCgId) : undefined;
+    const saved: MedicalCaregiverService = {
+      id: editingCgId || `cg-${Date.now()}`,
       caregiverName: cgName.trim(),
       phone: cgPhone.trim() || undefined,
       role: cgRole,
@@ -151,14 +188,92 @@ export function MedicalCaregiversPanel({
       memberName: cgMemberName,
       episodeId: ep?.id,
       episodeTitle: ep?.title,
-      startDate: getLocalTodayDateStr(),
-      status: 'active',
-      entries: [],
+      startDate: cgStartDate || getLocalTodayDateStr(),
+      joiningTime: cgJoiningTime || undefined,
+      endDate: cgStatusEdit === 'closed' ? cgEndDate || getLocalTodayDateStr() : undefined,
+      closingTime: cgStatusEdit === 'closed' ? cgClosingTime || undefined : undefined,
+      status: cgStatusEdit,
+      attendanceLog: existing?.attendanceLog || {},
+      entries: existing?.entries || [],
       updatedAt: Date.now(),
     };
-    onSaveCaregiver(created);
-    setExpandedCgIds((prev) => ({ ...prev, [created.id]: true }));
+    onSaveCaregiver(saved);
+    setExpandedCgIds((prev) => ({ ...prev, [saved.id]: true }));
     setIsAddCgOpen(false);
+  };
+
+  const handleMarkAttendance = (
+    cg: MedicalCaregiverService,
+    dateStr: string,
+    status: CaregiverAttendanceStatus
+  ) => {
+    const now = new Date();
+    const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const rate = Number(cg.agreedRate || 0);
+    // Monthly fixed salary doesn't add per-day charge, while daily/per-visit adds agreedRate
+    const isPerDayOrVisit = cg.rateType !== 'monthly';
+    const amountCharged =
+      !isPerDayOrVisit || status === 'absent' || status === 'hold'
+        ? 0
+        : status === 'half_day'
+        ? Math.round(rate / 2)
+        : rate;
+
+    const prevLog = cg.attendanceLog || {};
+    const record: CaregiverAttendanceRecord = {
+      status,
+      time: nowHHMM,
+      amountCharged,
+      updatedAt: Date.now(),
+    };
+    onSaveCaregiver({
+      ...cg,
+      attendanceLog: { ...prevLog, [dateStr]: record },
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleRemoveAttendance = (cg: MedicalCaregiverService, dateStr: string) => {
+    const nextLog = { ...(cg.attendanceLog || {}) };
+    delete nextLog[dateStr];
+    onSaveCaregiver({
+      ...cg,
+      attendanceLog: nextLog,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleSetCaregiverStatus = (
+    cg: MedicalCaregiverService,
+    nextStatus: 'active' | 'hold' | 'closed'
+  ) => {
+    if (nextStatus === 'closed') {
+      const now = new Date();
+      setClosingCgTarget(cg);
+      setCloseDateInput(getLocalTodayDateStr());
+      setCloseTimeInput(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
+      return;
+    }
+    onSaveCaregiver({
+      ...cg,
+      status: nextStatus,
+      endDate: undefined,
+      closingTime: undefined,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const confirmCloseCaregiver = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!closingCgTarget) return;
+    onSaveCaregiver({
+      ...closingCgTarget,
+      status: 'closed',
+      endDate: closeDateInput || getLocalTodayDateStr(),
+      closingTime: closeTimeInput || undefined,
+      updatedAt: Date.now(),
+    });
+    setClosingCgTarget(null);
   };
 
   const openEntryModal = (cg: MedicalCaregiverService, kind: CaregiverEntryKind, prefillDue = 0) => {
@@ -226,9 +341,16 @@ export function MedicalCaregiversPanel({
 
   const computeCgTotals = (cg: MedicalCaregiverService) => {
     const entries = cg.entries || [];
-    const wagesTotal = entries
+    const attValues = Object.values(cg.attendanceLog || {});
+    const attendanceWages = attValues.reduce((s, a) => s + Number(a?.amountCharged || 0), 0);
+    const presentDays = attValues.filter((a) => a?.status === 'present').length;
+    const halfDays = attValues.filter((a) => a?.status === 'half_day').length;
+    const absentDays = attValues.filter((a) => a?.status === 'absent').length;
+
+    const manualWages = entries
       .filter((e) => e.kind === 'wage_visit')
       .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const wagesTotal = attendanceWages + manualWages;
     const itemsTotal = entries
       .filter((e) => e.kind === 'extra_item')
       .reduce((s, e) => s + Number(e.amount || 0), 0);
@@ -241,7 +363,16 @@ export function MedicalCaregiversPanel({
     const grandTotal = wagesTotal + itemsTotal;
     const totalPaid = alreadyPaidDirect + lumpPayments;
     const balanceDue = Math.max(0, grandTotal - totalPaid);
-    return { wagesTotal, itemsTotal, grandTotal, totalPaid, balanceDue };
+    return {
+      wagesTotal,
+      itemsTotal,
+      grandTotal,
+      totalPaid,
+      balanceDue,
+      presentDays,
+      halfDays,
+      absentDays,
+    };
   };
 
   const openAddConsultModal = () => {
@@ -335,7 +466,7 @@ export function MedicalCaregiversPanel({
             </div>
             <button
               type="button"
-              onClick={openAddCaregiverModal}
+              onClick={() => openAddCaregiverModal()}
               className="px-3 py-1.5 bg-gold text-navy text-xs font-bold rounded-xl flex items-center gap-1 hover:bg-gold-light cursor-pointer shadow-xs"
             >
               <Plus size={14} /> कम्पाउंडर / नर्स जोड़ें
@@ -351,12 +482,20 @@ export function MedicalCaregiversPanel({
               {visibleCaregivers.map((cg) => {
                 const tot = computeCgTotals(cg);
                 const isOpen = expandedCgIds[cg.id] ?? cg.status === 'active';
+                const selectedAttDate = attDateByCg[cg.id] || getLocalTodayDateStr();
+                const selectedAttRecord = cg.attendanceLog?.[selectedAttDate];
+                const recentAttDates = Object.entries(cg.attendanceLog || {}).sort((a, b) =>
+                  b[0].localeCompare(a[0])
+                );
+
                 return (
                   <div
                     key={cg.id}
                     className={`rounded-xl border transition-all ${
                       cg.status === 'active'
                         ? 'bg-paper border-emerald-500/30 shadow-2xs'
+                        : cg.status === 'hold'
+                        ? 'bg-amber-500/5 border-amber-500/40'
                         : 'bg-paper-dim/25 border-paper-dim opacity-85'
                     }`}
                   >
@@ -365,6 +504,21 @@ export function MedicalCaregiversPanel({
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-navy/10 text-ink">
                             {getRoleHindi(cg.role)}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              cg.status === 'active'
+                                ? 'bg-emerald-500/15 text-emerald-700'
+                                : cg.status === 'hold'
+                                ? 'bg-amber-500/20 text-amber-900'
+                                : 'bg-slate-500/20 text-slate-700'
+                            }`}
+                          >
+                            {cg.status === 'active'
+                              ? '🟢 चालू'
+                              : cg.status === 'hold'
+                              ? '⏸️ टेम्पररी होल्ड'
+                              : '🏁 काम पूरा / क्लोज़'}
                           </span>
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-700">
                             मरीज़: {cg.memberName}
@@ -375,7 +529,7 @@ export function MedicalCaregiversPanel({
                             </span>
                           )}
                           <span className="text-[10px] font-mono text-ink-muted">
-                            तय दर: ₹{cg.agreedRate.toLocaleString('en-IN')} ({getRateTypeHindi(cg.rateType)})
+                            दर: ₹{cg.agreedRate.toLocaleString('en-IN')} ({getRateTypeHindi(cg.rateType)})
                           </span>
                         </div>
                         <h4 className="text-sm font-bold text-ink mt-1 flex items-center gap-2">
@@ -386,6 +540,23 @@ export function MedicalCaregiversPanel({
                             </a>
                           )}
                         </h4>
+                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-ink-muted mt-0.5">
+                          <span>
+                            📅 जॉइन: <strong>{cg.startDate}</strong>
+                            {cg.joiningTime ? ` (${cg.joiningTime})` : ''}
+                          </span>
+                          {cg.status === 'closed' && cg.endDate && (
+                            <span>
+                              🏁 क्लोज़: <strong>{cg.endDate}</strong>
+                              {cg.closingTime ? ` (${cg.closingTime})` : ''}
+                            </span>
+                          )}
+                          <span>
+                            📋 हाज़िरी: <strong className="text-emerald-700">{tot.presentDays} आए</strong> •{' '}
+                            <strong className="text-rose-700">{tot.absentDays} छुट्टी</strong>
+                            {tot.halfDays > 0 ? ` • ${tot.halfDays} हाफ` : ''}
+                          </span>
+                        </div>
                         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-ink-muted mt-0.5">
                           <span>दिहाड़ी/सेवा: <strong>₹{tot.wagesTotal.toLocaleString('en-IN')}</strong></span>
                           <span>सामान/दवाई: <strong>₹{tot.itemsTotal.toLocaleString('en-IN')}</strong></span>
@@ -422,6 +593,14 @@ export function MedicalCaregiversPanel({
                         )}
                         <button
                           type="button"
+                          onClick={() => openAddCaregiverModal(cg)}
+                          className="p-1.5 rounded-lg bg-paper-dim/50 text-ink-muted hover:text-ink cursor-pointer"
+                          title="बदलें / जॉइनिंग तारीख"
+                        >
+                          <Edit3 size={13} />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setExpandedCgIds((p) => ({ ...p, [cg.id]: !isOpen }))}
                           className="p-1.5 rounded-lg bg-paper-dim/50 text-ink-muted hover:text-ink cursor-pointer"
                           title={isOpen ? 'समेटें' : 'खोलें'}
@@ -441,24 +620,129 @@ export function MedicalCaregiversPanel({
                       </div>
                     </div>
 
-                    {isOpen && (
-                      <div className="px-3 pb-3 pt-2 border-t border-paper-dim/60 space-y-1.5">
-                        <div className="flex items-center justify-between text-[10px] font-bold text-ink-muted">
-                          <span>सेवा, सामान व पेमेंट लॉग ({(cg.entries || []).length})</span>
+                    {/* 1-Tap Daily Attendance Bar (Active & Hold caregivers) */}
+                    {cg.status !== 'closed' && (
+                      <div className="mx-3 mb-2 p-2 rounded-xl bg-paper-dim/25 border border-paper-dim/70 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                        <div className="flex items-center gap-1.5 font-bold text-ink">
+                          <span>📋 हाज़िरी:</span>
+                          <input
+                            type="date"
+                            value={selectedAttDate}
+                            onChange={(e) =>
+                              setAttDateByCg((prev) => ({ ...prev, [cg.id]: e.target.value || getLocalTodayDateStr() }))
+                            }
+                            className="px-1.5 py-0.5 rounded bg-paper border border-paper-dim font-mono text-[10px]"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1 font-bold">
                           <button
                             type="button"
-                            onClick={() =>
-                              onSaveCaregiver({
-                                ...cg,
-                                status: cg.status === 'active' ? 'closed' : 'active',
-                                updatedAt: Date.now(),
-                              })
-                            }
-                            className="text-blue-600 hover:underline cursor-pointer"
+                            onClick={() => handleMarkAttendance(cg, selectedAttDate, 'present')}
+                            className={`px-2 py-1 rounded-lg border cursor-pointer ${
+                              selectedAttRecord?.status === 'present'
+                                ? 'bg-emerald-600 text-white border-emerald-700'
+                                : 'bg-paper text-emerald-800 border-emerald-500/30 hover:bg-emerald-500/15'
+                            }`}
                           >
-                            {cg.status === 'active' ? 'सेवा पूरी/बंद करें ✓' : 'फिर चालू करें'}
+                            ✅ आए ({cg.rateType === 'monthly' ? 'तय' : `₹${cg.agreedRate}`})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMarkAttendance(cg, selectedAttDate, 'half_day')}
+                            className={`px-2 py-1 rounded-lg border cursor-pointer ${
+                              selectedAttRecord?.status === 'half_day'
+                                ? 'bg-amber-500 text-navy border-amber-600'
+                                : 'bg-paper text-amber-800 border-amber-500/30 hover:bg-amber-500/15'
+                            }`}
+                          >
+                            🌓 हाफ
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMarkAttendance(cg, selectedAttDate, 'absent')}
+                            className={`px-2 py-1 rounded-lg border cursor-pointer ${
+                              selectedAttRecord?.status === 'absent'
+                                ? 'bg-rose-600 text-white border-rose-700'
+                                : 'bg-paper text-rose-700 border-rose-500/30 hover:bg-rose-500/15'
+                            }`}
+                          >
+                            ❌ नहीं आए (₹0)
                           </button>
                         </div>
+                      </div>
+                    )}
+
+                    {isOpen && (
+                      <div className="px-3 pb-3 pt-2 border-t border-paper-dim/60 space-y-2">
+                        {/* Status Controls: Active / Temporary Hold / Complete & Close */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold">
+                          <span className="text-ink-muted">सेवा स्थिति व लॉग ({(cg.entries || []).length}):</span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleSetCaregiverStatus(cg, 'active')}
+                              className={`px-2 py-0.5 rounded-lg border cursor-pointer ${
+                                cg.status === 'active'
+                                  ? 'bg-emerald-600 text-white border-emerald-700'
+                                  : 'bg-paper text-ink-muted border-paper-dim'
+                              }`}
+                            >
+                              🟢 चालू
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSetCaregiverStatus(cg, 'hold')}
+                              className={`px-2 py-0.5 rounded-lg border cursor-pointer flex items-center gap-0.5 ${
+                                cg.status === 'hold'
+                                  ? 'bg-amber-500 text-navy border-amber-600'
+                                  : 'bg-paper text-ink-muted border-paper-dim'
+                              }`}
+                            >
+                              <PauseCircle size={10} /> टेम्पररी होल्ड
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSetCaregiverStatus(cg, 'closed')}
+                              className={`px-2 py-0.5 rounded-lg border cursor-pointer ${
+                                cg.status === 'closed'
+                                  ? 'bg-slate-700 text-white border-slate-800'
+                                  : 'bg-paper text-ink-muted border-paper-dim'
+                              }`}
+                            >
+                              🏁 काम पूरा / क्लोज़
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Recent Attendance History Chips */}
+                        {recentAttDates.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {recentAttDates.slice(0, 14).map(([dKey, rec]) => (
+                              <span
+                                key={dKey}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold border ${
+                                  rec.status === 'present'
+                                    ? 'bg-emerald-500/10 text-emerald-800 border-emerald-500/25'
+                                    : rec.status === 'half_day'
+                                    ? 'bg-amber-500/15 text-amber-900 border-amber-500/30'
+                                    : 'bg-rose-500/10 text-rose-700 border-rose-500/25'
+                                }`}
+                              >
+                                {rec.status === 'present' ? '✅' : rec.status === 'half_day' ? '🌓' : '❌'} {dKey}
+                                {rec.amountCharged > 0 ? ` (₹${rec.amountCharged})` : ' (₹0)'}
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveAttendance(cg, dKey)}
+                                  className="hover:text-coral cursor-pointer ml-0.5"
+                                  title="हटाएं"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
 
                         {(cg.entries || []).length === 0 ? (
                           <p className="text-[11px] text-ink-muted py-2 text-center bg-paper-dim/20 rounded-lg">
@@ -680,7 +964,9 @@ export function MedicalCaregiversPanel({
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
           <div className="w-full max-w-md bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-3 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-ink">🧑‍⚕️ नया कम्पाउंडर / होम नर्स जोड़ें</h3>
+              <h3 className="text-sm font-bold text-ink">
+                {editingCgId ? '✏️ कम्पाउंडर / नर्स विवरण बदलें' : '🧑‍⚕️ नया कम्पाउंडर / होम नर्स जोड़ें'}
+              </h3>
               <button type="button" onClick={() => setIsAddCgOpen(false)} className="text-ink-muted cursor-pointer">
                 <X size={16} />
               </button>
@@ -763,6 +1049,27 @@ export function MedicalCaregiversPanel({
                     min="0"
                     value={cgRate}
                     onChange={(e) => setCgRate(e.target.value === '' ? '' : Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">जॉइनिंग दिनांक</label>
+                  <input
+                    type="date"
+                    required
+                    value={cgStartDate}
+                    onChange={(e) => setCgStartDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  />
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">जॉइनिंग समय</label>
+                  <input
+                    type="time"
+                    value={cgJoiningTime}
+                    onChange={(e) => setCgJoiningTime(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold"
                   />
                 </div>
@@ -974,6 +1281,27 @@ export function MedicalCaregiversPanel({
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">जॉइनिंग दिनांक</label>
+                  <input
+                    type="date"
+                    required
+                    value={cgStartDate}
+                    onChange={(e) => setCgStartDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  />
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">जॉइनिंग समय</label>
+                  <input
+                    type="time"
+                    value={cgJoiningTime}
+                    onChange={(e) => setCgJoiningTime(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold"
+                  />
+                </div>
+              </div>
               {episodes.length > 0 && !lockEpisodeId && (
                 <div>
                   <label className="block text-ink-muted font-bold mb-1">किस मुख्य इलाज से जुड़ा है? (वैकल्पिक)</label>
@@ -1121,6 +1449,54 @@ export function MedicalCaregiversPanel({
                 </button>
                 <button type="submit" className="flex-1 py-2 rounded-xl bg-gold text-navy font-bold cursor-pointer">
                   परामर्श सेव करें
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: COMPLETE / CLOSE CAREGIVER SERVICE (CLOSING DATE & TIME) */}
+      {closingCgTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
+          <div className="w-full max-w-sm bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-ink">🏁 काम पूरा / सेवा क्लोज़ करें</h3>
+              <button type="button" onClick={() => setClosingCgTarget(null)} className="text-ink-muted cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-xs text-ink-muted">
+              <strong>{closingCgTarget.caregiverName}</strong> ({closingCgTarget.memberName}) की सेवा समाप्त होने की तारीख व समय दर्ज करें।
+            </p>
+            <form onSubmit={confirmCloseCaregiver} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">समाप्ति (क्लोज़) दिनांक</label>
+                  <input
+                    type="date"
+                    required
+                    value={closeDateInput}
+                    onChange={(e) => setCloseDateInput(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim"
+                  />
+                </div>
+                <div>
+                  <label className="block text-ink-muted font-bold mb-1">क्लोज़ समय</label>
+                  <input
+                    type="time"
+                    value={closeTimeInput}
+                    onChange={(e) => setCloseTimeInput(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold"
+                  />
+                </div>
+              </div>
+              <div className="flex gap-2 pt-1">
+                <button type="button" onClick={() => setClosingCgTarget(null)} className="flex-1 py-2 rounded-xl bg-paper-dim font-semibold cursor-pointer">
+                  रद्द करें
+                </button>
+                <button type="submit" className="flex-1 py-2 rounded-xl bg-slate-800 text-white font-bold cursor-pointer">
+                  🏁 सेवा क्लोज़ करें
                 </button>
               </div>
             </form>

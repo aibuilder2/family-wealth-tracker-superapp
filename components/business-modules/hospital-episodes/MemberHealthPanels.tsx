@@ -25,7 +25,7 @@ import {
   getMealRelationHindi,
   printMedicineDischargeReport,
 } from './hospitalTypes';
-import { AttachmentPicker } from './MedicalAttachmentControls';
+import { AttachmentPicker, HindiVoiceFillBar } from './MedicalAttachmentControls';
 
 const ALARM_SETTINGS_KEY = 'fwa_medicine_alarm_settings_v1';
 
@@ -1442,6 +1442,25 @@ export function MemberHealthPanels({
                 </button>
               </div>
 
+              <HindiVoiceFillBar
+                hint='उदा. "10 गोली पैरासिटामोल खाने के बाद"'
+                onParsed={(p) => {
+                  if (p.amount) {
+                    setMedTotalPills(p.amount);
+                    if (!editingMedId) setMedRemainingPills(p.amount);
+                  }
+                  if (p.cleanSummary) setMedName(p.cleanSummary);
+                  const low = p.rawText.toLowerCase();
+                  if (low.includes('पहले') || low.includes('खाली पेट')) setMedMealRel('before_meal');
+                  else if (low.includes('बाद')) setMedMealRel('after_meal');
+                  const slots: MedicineSlotKey[] = [];
+                  if (low.includes('सुबह')) slots.push('morning');
+                  if (low.includes('दोपहर')) slots.push('afternoon');
+                  if (low.includes('रात') || low.includes('शाम')) slots.push('night');
+                  if (slots.length > 0) setMedSlots(slots);
+                }}
+              />
+
               <form onSubmit={submitMedicine} className="space-y-3 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
@@ -2054,6 +2073,14 @@ export function MemberHealthPanels({
                 <X size={16} />
               </button>
             </div>
+
+            <HindiVoiceFillBar
+              hint='उदा. "शुगर जांच 450 रुपये"'
+              onParsed={(p) => {
+                if (p.amount) setTestAmount(p.amount);
+                if (p.cleanSummary) setTestName(p.cleanSummary);
+              }}
+            />
 
             <form onSubmit={submitRoutineTest} className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-2">

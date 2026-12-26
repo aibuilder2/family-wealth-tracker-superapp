@@ -258,6 +258,15 @@ export interface MemberRoutineTest {
 export type CaregiverRoleType = 'compounder' | 'home_nurse' | 'physiotherapist' | 'attendant';
 export type CaregiverRateType = 'per_visit' | 'per_day' | 'monthly';
 export type CaregiverEntryKind = 'wage_visit' | 'extra_item' | 'payment_made';
+export type CaregiverAttendanceStatus = 'present' | 'half_day' | 'absent' | 'hold';
+
+export interface CaregiverAttendanceRecord {
+  status: CaregiverAttendanceStatus;
+  time?: string; // HH:MM
+  amountCharged: number; // ₹ for that day (0 when absent/hold)
+  note?: string;
+  updatedAt?: number;
+}
 
 export interface CaregiverWorkEntry {
   id: string;
@@ -280,8 +289,12 @@ export interface MedicalCaregiverService {
   memberName: string;
   episodeId?: string;
   episodeTitle?: string;
-  startDate: string;
-  status: 'active' | 'closed';
+  startDate: string; // Joining Date (YYYY-MM-DD)
+  joiningTime?: string; // Joining Time (HH:MM)
+  endDate?: string; // Closing Date (YYYY-MM-DD)
+  closingTime?: string; // Closing Time (HH:MM)
+  status: 'active' | 'hold' | 'closed';
+  attendanceLog?: Record<string, CaregiverAttendanceRecord>; // { "YYYY-MM-DD": { status, time, amountCharged } }
   entries: CaregiverWorkEntry[];
   updatedAt?: number;
 }

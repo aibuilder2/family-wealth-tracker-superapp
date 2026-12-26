@@ -5,7 +5,7 @@ import {
   HeartPulse, Plus, Trash2, Calendar, FileText, Pill, DollarSign,
   Eye, Printer, CheckCircle2, Clock, Users, Edit3, ShieldCheck,
   TestTube2, X, Wallet, Sparkles, Tag, Download, Briefcase, Banknote, Loader2, GitMerge,
-  ChevronDown, ChevronUp, BellRing, Stethoscope, LogOut
+  ChevronDown, ChevronUp, BellRing, Stethoscope, LogOut, Mic
 } from 'lucide-react';
 import { Mono } from '@/components/ui/Mono';
 import { useFamilyStore } from '@/lib/store/familyStore';
@@ -36,6 +36,7 @@ import {
 import { AttachmentPicker, AttachmentViewerModal, HindiVoiceFillBar } from './MedicalAttachmentControls';
 import { MemberHealthPanels } from './MemberHealthPanels';
 import { MedicalCaregiversPanel } from './MedicalCaregiversPanel';
+import { MedicalVoiceCommandModal, ParsedVoiceCommand } from './MedicalVoiceCommandModal';
 
 type HubViewTab = 'episodes' | 'medicines' | 'routine_tests' | 'care_doctors' | 'settlements';
 type EpisodeInnerTab = 'bills' | 'reports' | 'payers' | 'care';
@@ -226,6 +227,8 @@ export function HospitalEpisodesModule() {
   const [selectedEpId, setSelectedEpId] = useState<string>(() => episodes[0]?.id || '');
   const [showClosedEpisodesDropdown, setShowClosedEpisodesDropdown] = useState(false);
   const [showClosedEpExpenses, setShowClosedEpExpenses] = useState(false);
+  const [isVoiceHubOpen, setIsVoiceHubOpen] = useState(false);
+  const [voiceToast, setVoiceToast] = useState<string | null>(null);
 
   // Viewer Lightbox State
   const [previewAttachment, setPreviewAttachment] = useState<StoredMediaAttachment | null>(null);
@@ -1216,6 +1219,312 @@ export function HospitalEpisodesModule() {
     setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
   };
 
+  const handleExecuteVoiceCommand = (cmd: ParsedVoiceCommand) => {
+    const nowMs = Date.now();
+    const todayStr = cmd.date || getLocalTodayDateStr();
+    const nowDt = new Date();
+    const nowHHMM = `${String(nowDt.getHours()).padStart(2, '0')}:${String(nowDt.getMinutes()).padStart(2, '0')}`;
+    const targetMember = cmd.memberName || members[0]?.name || 'सदस्य';
+    const memberObj = members.find((m) => m.name === targetMember);
+    let feedback = '✅ वॉइस एंट्री सफलतापूर्वक सेव हो गई!';
+
+    if (cmd.action === 'add_medicine') {
+      const slots: ('morning' | 'afternoon' | 'night' | 'custom')[] =
+        cmd.scheduleSlots && cmd.scheduleSlots.length > 0 ? cmd.scheduleSlots : ['morning', 'night'];
+      const newMed: RegularMedicine = {
+        id: `med-${nowMs}`,
+        memberId: memberObj?.id,
+        memberName: targetMember,
+        medicineName: cmd.title || 'नियमित दवाई',
+        doseQty: '1 गोली',
+        mealRelation: cmd.mealRelation || 'after_meal',
+        scheduleSlots: slots,
+        dosageTiming: `1 गोली (${slots.join(', ')})`,
+        purpose: cmd.purposeOrNotes || 'नियमित दवाई / रिकवरी',
+        startDate: todayStr,
+        totalPills: cmd.totalPills || 10,
+        remainingPills: cmd.totalPills || 10,
+        alertMode: 'both',
+        alarmEnabled: true,
+        status: 'active',
+        updatedAt: nowMs,
+      };
+      setMedicines((prev) => [newMed, ...prev]);
+      setHubTab('medicines');
+      setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
+      feedback = `💊 ${targetMember} की "${newMed.medicineName}" (${newMed.totalPills} गोली) व अलार्म सेव हो गई!`;
+    } else if (cmd.action === 'mark_medicine' || cmd.action === 'adjust_stock') {
+      const memberMeds = medicines.filter((m) => m.status === 'active' && m.memberName === targetMember);
+      const targetMed =
+        memberMeds.find((m) => m.medicineName.toLowerCase().includes((cmd.title || '').toLowerCase())) ||
+        memberMeds[0] ||
+        medicines.find((m) => m.status === 'active');
+
+      if (!targetMed) {
+        alert('कोई चालू दवाई नहीं मिली — पहले दवाई जोड़ें।');
+        return;
+      }
+
+      if (cmd.action === 'adjust_stock') {
+        const nextRem = Math.max(0, Number(targetMed.remainingPills ?? 0) + (cmd.stockDelta || -1));
+        setMedicines((prev) =>
+          prev.map((m) => (m.id === targetMed.id ? { ...m, remainingPills: nextRem, updatedAt: nowMs } : m))
+        );
+        feedback = `📊 "${targetMed.medicineName}" की बची गोलियाँ अब ${nextRem} हो गईं!`;
+      } else {
+        const slots = targetMed.scheduleSlots?.length ? targetMed.scheduleSlots : (['morning', 'night'] as const);
+        const slotToMark = cmd.scheduleSlots?.[0] || slots[0];
+        const prevHist = targetMed.takenHistory || {};
+        const dayArr = prevHist[todayStr] || [];
+        const prevLogs = targetMed.doseLogs || {};
+        const dayLogs = { ...(prevLogs[todayStr] || {}) };
+        const wasTaken = dayArr.includes(slotToMark);
+        let nextRem = targetMed.remainingPills;
+        let nextDayArr = dayArr;
+        if (cmd.markStatus === 'taken' && !wasTaken) {
+          nextDayArr = [...dayArr, slotToMark];
+          if (typeof nextRem === 'number') nextRem = Math.max(0, nextRem - 1);
+        }
+        dayLogs[slotToMark] = {
+          status: cmd.markStatus || 'taken',
+          time: nowHHMM,
+          updatedAt: nowMs,
+          note: '🎙️ बोलकर दर्ज',
+        };
+        setMedicines((prev) =>
+          prev.map((m) =>
+            m.id === targetMed.id
+              ? {
+                  ...m,
+                  remainingPills: nextRem,
+                  takenHistory: { ...prevHist, [todayStr]: nextDayArr },
+                  doseLogs: { ...prevLogs, [todayStr]: dayLogs },
+                  updatedAt: nowMs,
+                }
+              : m
+          )
+        );
+        feedback = `✅ ${targetMed.memberName} की "${targetMed.medicineName}" दर्ज हो गई!`;
+      }
+      setHubTab('medicines');
+      setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
+    } else if (
+      cmd.action === 'caregiver_entry' ||
+      cmd.action === 'caregiver_attendance' ||
+      cmd.action === 'caregiver_status'
+    ) {
+      const searchName = (cmd.caregiverName || '').toLowerCase();
+      let existingCg =
+        caregivers.find(
+          (c) =>
+            c.memberName === targetMember &&
+            (!searchName ||
+              c.caregiverName.toLowerCase().includes(searchName) ||
+              searchName.includes(c.caregiverName.split(' ')[0].toLowerCase()))
+        ) || caregivers.find((c) => searchName && c.caregiverName.toLowerCase().includes(searchName));
+
+      if (!existingCg) {
+        existingCg = {
+          id: `cg-${nowMs}`,
+          caregiverName: cmd.caregiverName || 'कम्पाउंडर / नर्स',
+          role: 'compounder',
+          rateType: 'per_day',
+          agreedRate: cmd.amount > 0 && cmd.caregiverEntryKind === 'wage_visit' ? cmd.amount : 500,
+          memberName: targetMember,
+          episodeId: activeEp?.id,
+          episodeTitle: activeEp?.title,
+          startDate: todayStr,
+          joiningTime: nowHHMM,
+          status: 'active',
+          attendanceLog: {},
+          entries: [],
+          updatedAt: nowMs,
+        };
+      }
+
+      let updatedCg = { ...existingCg, updatedAt: nowMs };
+      if (cmd.action === 'caregiver_attendance') {
+        const rate = Number(existingCg.agreedRate || 0);
+        const st = cmd.attendanceStatus || 'present';
+        const charged =
+          existingCg.rateType === 'monthly' || st === 'absent' || st === 'hold'
+            ? 0
+            : st === 'half_day'
+            ? Math.round(rate / 2)
+            : rate;
+        updatedCg = {
+          ...updatedCg,
+          attendanceLog: {
+            ...(existingCg.attendanceLog || {}),
+            [todayStr]: {
+              status: st,
+              time: nowHHMM,
+              amountCharged: charged,
+              note: '🎙️ बोलकर दर्ज',
+              updatedAt: nowMs,
+            },
+          },
+        };
+        feedback = `📋 ${existingCg.caregiverName} की हाज़िरी (${todayStr}: ${st === 'absent' ? 'छुट्टी ₹0' : 'उपस्थित'}) दर्ज हो गई!`;
+      } else if (cmd.action === 'caregiver_status') {
+        const nextSt = cmd.caregiverStatus || 'hold';
+        updatedCg = {
+          ...updatedCg,
+          status: nextSt,
+          endDate: nextSt === 'closed' ? todayStr : undefined,
+          closingTime: nextSt === 'closed' ? nowHHMM : undefined,
+        };
+        feedback = `🏁 ${existingCg.caregiverName} की स्थिति "${nextSt === 'hold' ? 'टेम्पररी होल्ड' : nextSt === 'closed' ? 'क्लोज़' : 'चालू'}" कर दी गई!`;
+      } else {
+        const amt = Number(cmd.amount || existingCg.agreedRate || 0);
+        updatedCg = {
+          ...updatedCg,
+          entries: [
+            {
+              id: `cge-${nowMs}`,
+              date: todayStr,
+              kind: cmd.caregiverEntryKind || 'wage_visit',
+              title: cmd.title || 'सेवा / सामान',
+              amount: amt,
+              paidStatus: cmd.caregiverEntryKind === 'payment_made' ? 'paid' : 'pending',
+            },
+            ...(existingCg.entries || []),
+          ],
+        };
+        feedback = `🧑‍⚕️ ${existingCg.caregiverName} में ₹${amt.toLocaleString('en-IN')} दर्ज हो गया!`;
+      }
+
+      setCaregivers((prev) =>
+        prev.some((c) => c.id === updatedCg.id)
+          ? prev.map((c) => (c.id === updatedCg.id ? updatedCg : c))
+          : [updatedCg, ...prev]
+      );
+      setHubTab('care_doctors');
+    } else if (cmd.action === 'doctor_consult') {
+      const newConsult: ExternalDoctorConsult = {
+        id: `con-${nowMs}`,
+        memberName: targetMember,
+        episodeId: activeEp?.id,
+        episodeTitle: activeEp?.title,
+        date: todayStr,
+        doctorName: cmd.doctorName || 'डॉक्टर',
+        hospitalOrClinic: cmd.hospitalOrClinic || 'क्लिनिक / अस्पताल',
+        reasonOrReportsShown: cmd.title || cmd.purposeOrNotes || 'रिपोर्ट व परामर्श',
+        feeAmount: Number(cmd.amount || 0),
+        followUpDate: cmd.followUpDate || undefined,
+        followUpTime: cmd.followUpDate ? cmd.followUpTime || '10:30' : undefined,
+        followUpReminderEnabled: Boolean(cmd.followUpDate),
+        followUpDone: false,
+        updatedAt: nowMs,
+      };
+      setConsultations((prev) => [newConsult, ...prev]);
+      setHubTab('care_doctors');
+      setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
+      feedback = `🩺 ${newConsult.doctorName} का परामर्श${newConsult.followUpDate ? ` व फॉलो-अप (${newConsult.followUpDate})` : ''} सेव हो गया!`;
+    } else if (cmd.action === 'followup_reminder') {
+      const fuDate = cmd.followUpDate || todayStr;
+      if (activeEp) {
+        setEpisodes((prev) =>
+          prev.map((ep) =>
+            ep.id === activeEp.id
+              ? {
+                  ...ep,
+                  followUpDate: fuDate,
+                  followUpTime: cmd.followUpTime || '10:30',
+                  followUpDoctor: cmd.doctorName || ep.doctorName,
+                  followUpNote: cmd.purposeOrNotes,
+                  followUpReminderEnabled: true,
+                  followUpDone: false,
+                  updatedAt: nowMs,
+                }
+              : ep
+          )
+        );
+      } else {
+        setConsultations((prev) => [
+          {
+            id: `con-${nowMs}`,
+            memberName: targetMember,
+            date: todayStr,
+            doctorName: cmd.doctorName || 'फॉलो-अप डॉक्टर',
+            hospitalOrClinic: cmd.hospitalOrClinic || 'अस्पताल / क्लिनिक',
+            reasonOrReportsShown: cmd.title || 'फॉलो-अप चेकअप',
+            feeAmount: 0,
+            followUpDate: fuDate,
+            followUpTime: cmd.followUpTime || '10:30',
+            followUpReminderEnabled: true,
+            followUpDone: false,
+            updatedAt: nowMs,
+          },
+          ...prev,
+        ]);
+      }
+      setTimeout(() => window.dispatchEvent(new Event('fwa-medicine-updated')), 80);
+      feedback = `📅 ${fuDate} (${cmd.followUpTime || '10:30'}) के लिए डॉक्टर चेकअप रिमाइंडर सेट हो गया!`;
+    } else if (cmd.action === 'hospital_bill') {
+      const amt = Number(cmd.amount || 0);
+      if (activeEp) {
+        const newBill: HospitalBill = {
+          id: `b-${nowMs}`,
+          title: cmd.title || 'मेडिकल बिल / जाँच',
+          category: 'others',
+          amount: amt,
+          date: todayStr,
+          isInsuranceClaimable: true,
+          paidByType: 'central_fund',
+          paidByName: 'परिवार केंद्रीय कोष',
+          settlementStatus: 'settled',
+        };
+        setEpisodes((prev) =>
+          prev.map((ep) => (ep.id === activeEp.id ? { ...ep, bills: [newBill, ...ep.bills], updatedAt: nowMs } : ep))
+        );
+        setHubTab('episodes');
+        feedback = `🧾 "${newBill.title}" (₹${amt.toLocaleString('en-IN')}) ${activeEp.title} में जुड़ गया!`;
+      } else {
+        setRoutineTests((prev) => [
+          {
+            id: `rt-${nowMs}`,
+            memberName: targetMember,
+            testName: cmd.title || 'मेडिकल जाँच / बिल',
+            date: todayStr,
+            resultValue: '🎙️ बोलकर दर्ज',
+            statusFlag: 'normal',
+            amount: amt,
+            settlementStatus: 'settled',
+          },
+          ...prev,
+        ]);
+        setHubTab('routine_tests');
+        feedback = `🧪 "${cmd.title}" (₹${amt.toLocaleString('en-IN')}) ताज़ा जाँच में जुड़ गया!`;
+      }
+    } else if (cmd.action === 'discharge_episode') {
+      const targetEp = activeEp || ongoingEpisodes[0];
+      if (!targetEp) {
+        alert('कोई चालू अस्पताल एपिसोड नहीं मिला।');
+        return;
+      }
+      setEpisodes((prev) =>
+        prev.map((ep) =>
+          ep.id === targetEp.id
+            ? {
+                ...ep,
+                status: 'discharged',
+                dischargeDate: todayStr,
+                dischargeTime: nowHHMM,
+                updatedAt: nowMs,
+              }
+            : ep
+        )
+      );
+      setHubTab('episodes');
+      feedback = `🏠 "${targetEp.title}" डिस्चार्ज कर दिया गया — खर्च नीचे ड्रॉपडाउन में सिमट गए हैं!`;
+    }
+
+    setIsVoiceHubOpen(false);
+    setVoiceToast(feedback);
+    setTimeout(() => setVoiceToast(null), 5500);
+  };
+
   return (
     <div className="space-y-4">
       {/* 1. MASTER BANNER & MEMBER PROFILE FILTER */}
@@ -1235,17 +1544,36 @@ export function HospitalEpisodesModule() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (selectedMemberFilter !== 'ALL') setPatientName(selectedMemberFilter);
-              setIsAddEpOpen(true);
-            }}
-            className="px-3 py-1.5 bg-gold text-navy text-xs font-bold rounded-xl flex items-center gap-1 hover:bg-gold-light active:scale-95 transition-all shadow-sm cursor-pointer"
-          >
-            <Plus size={15} /> नया अस्पताल एपिसोड
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setIsVoiceHubOpen(true)}
+              className="px-3 py-1.5 bg-white/15 hover:bg-white/25 text-gold border border-gold/40 text-xs font-bold rounded-xl flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
+              title="दवाई, कम्पाउंडर, हाज़िरी, डॉक्टर फॉलो-अप, बिल या डिस्चार्ज बोलकर दर्ज करें"
+            >
+              <Mic size={14} /> 🎙️ बोलकर एंट्री
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedMemberFilter !== 'ALL') setPatientName(selectedMemberFilter);
+                setIsAddEpOpen(true);
+              }}
+              className="px-3 py-1.5 bg-gold text-navy text-xs font-bold rounded-xl flex items-center gap-1 hover:bg-gold-light active:scale-95 transition-all shadow-sm cursor-pointer"
+            >
+              <Plus size={15} /> नया अस्पताल एपिसोड
+            </button>
+          </div>
         </div>
+
+        {voiceToast && (
+          <div className="p-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-between gap-2 shadow-sm">
+            <span>{voiceToast}</span>
+            <button type="button" onClick={() => setVoiceToast(null)} className="cursor-pointer">
+              <X size={14} />
+            </button>
+          </div>
+        )}
 
         {/* Family Member Selector Bar */}
         <div className="space-y-1 pt-1 border-t border-navy-light/40">
@@ -2397,6 +2725,14 @@ export function HospitalEpisodesModule() {
                 <X size={16} />
               </button>
             </div>
+            <HindiVoiceFillBar
+              hint='उदा. "डिलीवरी भर्ती अपोलो डॉक्टर शर्मा 45000 रुपये"'
+              onParsed={(p) => {
+                if (p.doctorName) setDoctorName(p.doctorName);
+                if (p.amount) setEpPackageAmount(p.amount);
+                if (p.cleanSummary) setEpTitle(p.cleanSummary);
+              }}
+            />
             <form onSubmit={handleAddEpisode} className="space-y-3 text-xs">
               <div>
                 <label className="block text-ink-muted font-bold mb-1">इलाज / बीमारी / भर्ती का शीर्षक</label>
@@ -3465,6 +3801,14 @@ export function HospitalEpisodesModule() {
               </button>
             </div>
 
+            <HindiVoiceFillBar
+              hint='उदा. "डॉक्टर शर्मा को 7 दिन बाद दिखाना है"'
+              onParsed={(p) => {
+                if (p.doctorName) setDisFollowDoctor(p.doctorName);
+                if (p.cleanSummary) setDisNote(p.cleanSummary);
+              }}
+            />
+
             <form onSubmit={handleSaveDischarge} className="space-y-3 text-xs">
               <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/25 space-y-2">
                 <div className="flex items-center justify-between">
@@ -3623,6 +3967,21 @@ export function HospitalEpisodesModule() {
           </div>
         </div>
       )}
+
+      {/* ======================================================== */}
+      {/* MODAL 10: UNIFIED SMART MEDICAL VOICE COMMAND ASSISTANT  */}
+      {/* ======================================================== */}
+      <MedicalVoiceCommandModal
+        isOpen={isVoiceHubOpen}
+        onClose={() => setIsVoiceHubOpen(false)}
+        members={members}
+        selectedMemberName={selectedMemberFilter}
+        episodes={episodes}
+        activeEp={activeEp}
+        medicines={medicines}
+        caregivers={caregivers}
+        onExecute={handleExecuteVoiceCommand}
+      />
     </div>
   );
 }

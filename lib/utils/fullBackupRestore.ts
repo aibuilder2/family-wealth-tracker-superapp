@@ -209,6 +209,10 @@ function mergeById<T extends Record<string, any>>(
       const base = prevTs > itemTs ? { ...item, ...prev } : { ...prev, ...item };
       const mergedHist = mergeTakenHistoryMap(item.takenHistory, prev.takenHistory);
       const mergedLogs = mergeDoseLogsMap(item.doseLogs, prev.doseLogs);
+      const mergedAttendance =
+        item.attendanceLog || prev.attendanceLog
+          ? { ...(prev.attendanceLog || {}), ...(item.attendanceLog || {}) }
+          : undefined;
       const mergedEntries =
         Array.isArray(item.entries) && Array.isArray(prev.entries)
           ? mergeById(item.entries, prev.entries, deletedIds)
@@ -217,6 +221,7 @@ function mergeById<T extends Record<string, any>>(
         ...base,
         ...(mergedHist ? { takenHistory: mergedHist } : {}),
         ...(mergedLogs ? { doseLogs: mergedLogs } : {}),
+        ...(mergedAttendance ? { attendanceLog: mergedAttendance } : {}),
         ...(mergedEntries ? { entries: mergedEntries } : {}),
         billAttachment: item.billAttachment || prev.billAttachment,
         reportAttachment: item.reportAttachment || prev.reportAttachment,
