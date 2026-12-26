@@ -25,6 +25,9 @@ import android.os.Environment;
 import android.os.Message;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.util.Base64;
 import android.widget.Toast;
 import android.view.View;
@@ -32,6 +35,7 @@ import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
+import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -60,6 +64,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.Locale;
 
@@ -77,9 +82,108 @@ public class MainActivity extends AppCompatActivity {
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
     private boolean retriedOfflineCache = false;
+    private SpeechRecognizer speechRecognizer;
 
     private final ActivityResultLauncher<String> notificationPermLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), ignored -> {});
+
+    private final ActivityResultLauncher<String> audioPermLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                if (granted) {
+                    runOnUiThread(this::startInlineSpeechRecognizer);
+                } else {
+                    launchFallbackVoiceIntent();
+                }
+            });
+
+    private final ActivityResultLauncher<Intent> voiceIntentLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                    ArrayList<String> matches = result.getData().getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                    if (matches != null && !matches.isEmpty()) {
+                        dispatchVoiceReplyToJs("result", matches.get(0));
+                        return;
+                    }
+                }
+                dispatchVoiceReplyToJs("ended", "");
+            });
+
+    private void dispatchVoiceReplyToJs(String status, String text) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("status", status);
+            obj.put("text", text != null ? text : "");
+            final String jsCall = "window.__onAndroidVoiceReply && window.__onAndroidVoiceReply(" + JSONObject.quote(obj.toString()) + ");";
+            runOnUiThread(() -> {
+                if (webView != null) webView.evaluateJavascript(jsCall, null);
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private void launchFallbackVoiceIntent() {
+        try {
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN");
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "बोलें: 'हाँ / खा ली' या 'अभी खा रहा हूँ'");
+            voiceIntentLauncher.launch(intent);
+        } catch (Exception e) {
+            dispatchVoiceReplyToJs("error", "Voice mic unavailable");
+        }
+    }
+
+    private void startInlineSpeechRecognizer() {
+        try {
+            MedicineAlarmReceiver.stopSoundAndTts();
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                launchFallbackVoiceIntent();
+                return;
+            }
+            if (speechRecognizer != null) {
+                try { speechRecognizer.destroy(); } catch (Exception ignored) {}
+                speechRecognizer = null;
+            }
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            speechRecognizer.setRecognitionListener(new RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle params) { dispatchVoiceReplyToJs("listening", ""); }
+                @Override public void onBeginningOfSpeech() {}
+                @Override public void onRmsChanged(float rmsdB) {}
+                @Override public void onBufferReceived(byte[] buffer) {}
+                @Override public void onEndOfSpeech() {}
+                @Override
+                public void onError(int error) {
+                    dispatchVoiceReplyToJs("ended", "");
+                }
+                @Override
+                public void onResults(Bundle results) {
+                    ArrayList<String> matches = results != null ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                    if (matches != null && !matches.isEmpty()) {
+                        dispatchVoiceReplyToJs("result", matches.get(0));
+                    } else {
+                        dispatchVoiceReplyToJs("ended", "");
+                    }
+                }
+                @Override
+                public void onPartialResults(Bundle partialResults) {
+                    ArrayList<String> matches = partialResults != null ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                    if (matches != null && !matches.isEmpty()) {
+                        dispatchVoiceReplyToJs("partial", matches.get(0));
+                    }
+                }
+                @Override public void onEvent(int eventType, Bundle params) {}
+            });
+
+            Intent recogIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            recogIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            recogIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN");
+            recogIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN");
+            recogIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            recogIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+            speechRecognizer.startListening(recogIntent);
+        } catch (Exception e) {
+            launchFallbackVoiceIntent();
+        }
+    }
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -390,6 +494,12 @@ public class MainActivity extends AppCompatActivity {
                 connectivityManager.unregisterNetworkCallback(networkCallback);
             }
         } catch (Exception ignored) {}
+        try {
+            if (speechRecognizer != null) {
+                speechRecognizer.destroy();
+                speechRecognizer = null;
+            }
+        } catch (Exception ignored) {}
         super.onDestroy();
     }
 
@@ -505,6 +615,22 @@ public class MainActivity extends AppCompatActivity {
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                if (request == null) return;
+                runOnUiThread(() -> {
+                    try {
+                        Uri origin = request.getOrigin();
+                        String host = origin != null && origin.getHost() != null ? origin.getHost().toLowerCase(Locale.US) : "";
+                        if (host.endsWith("vercel.app")) {
+                            request.grant(request.getResources());
+                        } else {
+                            request.deny();
+                        }
+                    } catch (Exception ignored) {}
+                });
+            }
+
             @Override
             public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
                 new AlertDialog.Builder(MainActivity.this)
@@ -758,6 +884,29 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void stopMedicineSound() {
             MedicineAlarmReceiver.stopSoundAndTts();
+        }
+
+        @JavascriptInterface
+        public void startHindiVoiceListen() {
+            runOnUiThread(() -> {
+                if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED) {
+                    startInlineSpeechRecognizer();
+                } else {
+                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void stopHindiVoiceListen() {
+            runOnUiThread(() -> {
+                try {
+                    if (speechRecognizer != null) {
+                        speechRecognizer.stopListening();
+                    }
+                } catch (Exception ignored) {}
+            });
         }
 
         @JavascriptInterface

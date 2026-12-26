@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  PhoneCall, BellRing, CheckCircle2, Clock, Volume2, X, Pill, Utensils,
+  PhoneCall, BellRing, CheckCircle2, Clock, Volume2, X, Pill, Utensils, Mic, MicOff
 } from 'lucide-react';
 import {
   DEFAULT_TIMETABLE_SETTINGS,
@@ -107,12 +107,11 @@ function buildHindiVoiceScript(payload: ActiveRingPayload): string {
 
   const describeMed = (m: RegularMedicine) => {
     const qty = m.doseQty ? ` (${m.doseQty})` : '';
-    const reason = m.purpose ? `, कारण: ${m.purpose}` : '';
     const rem =
       typeof m.remainingPills === 'number'
         ? `, आपकी ${m.remainingPills} गोली खाना अभी बचा है`
         : '';
-    return `${m.medicineName}${qty}${reason}${rem}`;
+    return `${m.medicineName}${qty}${rem}`;
   };
 
   if (beforeMeal.length > 0) {
@@ -129,8 +128,34 @@ function buildHindiVoiceScript(payload: ActiveRingPayload): string {
     parts.push(`अन्य नियमित दवाई: ${anytime.map(describeMed).join('; ')}।`);
   }
 
-  parts.push('दवाई लेने के बाद गोली खा ली बटन दबाएँ, या अभी खाने वाले हैं दबाएँ ताकि 30 मिनट बाद फिर याद दिलाया जा सके।');
+  parts.push('अब बोलकर बताएं: गोली खा ली, या अभी खा रहा हूँ। आप बटन भी दबा सकते हैं।');
   return parts.join(' ');
+}
+
+function matchMedicineVoiceIntent(transcript: string): 'taken' | 'snooze' | null {
+  const clean = (transcript || '').toLowerCase().trim();
+  if (!clean) return null;
+
+  // Check Snooze / Eating / Not Yet ("खा रहा हूँ", "खाने वाला हूँ", "नहीं", "ना", "30 मिनट", "बाद में") FIRST
+  const snoozeWords = [
+    'खा रहा', 'खारा', 'खा रहे', 'खाने वाला', 'खाने वाली', 'खाऊंगा', 'खाऊँगा',
+    'kha raha', 'kha rha', 'kha rahe', 'khane wala', 'khane wali', 'khaunga',
+    'नहीं', 'ना ', 'अभी नहीं', 'थोड़ी देर', 'बाद में', 'रुक', 'wait', 'later', 'snooze', '30',
+  ];
+  if (clean === 'ना' || clean === 'no' || clean === 'nahi' || clean === 'nhi' || snoozeWords.some((w) => clean.includes(w))) {
+    return 'snooze';
+  }
+
+  // Check Taken / Yes ("हाँ", "खा ली", "खा लिया", "ले ली", "हो गया", "yes")
+  const takenWords = [
+    'हाँ', 'हां', 'जी', 'खा ली', 'खा लिया', 'खा लिय', 'खली', 'ले ली', 'ले लिया', 'हो गया', 'पी ली',
+    'haan', 'han', 'ha ', 'kha li', 'khali', 'kha liya', 'le li', 'le liya', 'yes', 'done', 'taken', 'ok',
+  ];
+  if (clean === 'हा' || clean === 'हाँ' || clean === 'हां' || clean === 'ha' || takenWords.some((w) => clean.includes(w))) {
+    return 'taken';
+  }
+
+  return null;
 }
 
 function syncNativeAndroidAlarms(
@@ -212,10 +237,32 @@ export function MedicineAlarmController() {
   const [activeRing, setActiveRing] = useState<ActiveRingPayload | null>(null);
   const [callAnswered, setCallAnswered] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
+  const [heardText, setHeardText] = useState('');
   const ringIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const webRecogRef = useRef<any>(null);
+  const autoListenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopVoiceListening = () => {
+    if (autoListenTimerRef.current) {
+      clearTimeout(autoListenTimerRef.current);
+      autoListenTimerRef.current = null;
+    }
+    setIsListeningVoice(false);
+    try {
+      if (webRecogRef.current) {
+        webRecogRef.current.stop();
+        webRecogRef.current = null;
+      }
+    } catch {}
+    try {
+      (window as any).FamilyWealthAndroidBridge?.stopHindiVoiceListen?.();
+    } catch {}
+  };
 
   const stopRingSound = () => {
+    stopVoiceListening();
     if (ringIntervalRef.current) {
       clearInterval(ringIntervalRef.current);
       ringIntervalRef.current = null;
@@ -464,6 +511,101 @@ export function MedicineAlarmController() {
     };
   }, []);
 
+  const startVoiceReplyListen = () => {
+    if (ringIntervalRef.current) {
+      clearInterval(ringIntervalRef.current);
+      ringIntervalRef.current = null;
+    }
+    try {
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    } catch {}
+    try {
+      (window as any).FamilyWealthAndroidBridge?.stopMedicineSound?.();
+    } catch {}
+
+    setHeardText('');
+    setIsListeningVoice(true);
+
+    const bridge = (window as any).FamilyWealthAndroidBridge;
+    if (bridge && typeof bridge.startHindiVoiceListen === 'function') {
+      try {
+        bridge.startHindiVoiceListen();
+        return;
+      } catch {}
+    }
+
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setIsListeningVoice(false);
+      setHeardText('माइक उपलब्ध नहीं — कृपया नीचे का बटन दबाएँ');
+      return;
+    }
+
+    try {
+      if (webRecogRef.current) {
+        try { webRecogRef.current.stop(); } catch {}
+      }
+      const recog = new SpeechRec();
+      recog.lang = 'hi-IN';
+      recog.interimResults = true;
+      recog.maxAlternatives = 3;
+      webRecogRef.current = recog;
+
+      recog.onresult = (event: any) => {
+        let finalStr = '';
+        for (let i = 0; i < event.results.length; i++) {
+          finalStr += ' ' + event.results[i][0]?.transcript;
+        }
+        const cleaned = finalStr.trim();
+        setHeardText(cleaned);
+        const intent = matchMedicineVoiceIntent(cleaned);
+        if (intent === 'taken') {
+          stopVoiceListening();
+          speakAlertHindi('ठीक है, गोली खा ली दर्ज हो गई।');
+          handleMarkTaken();
+        } else if (intent === 'snooze') {
+          stopVoiceListening();
+          speakAlertHindi('ठीक है, 30 मिनट बाद फिर याद दिलाऊँगा।');
+          handleSnooze30Min();
+        }
+      };
+      recog.onerror = () => setIsListeningVoice(false);
+      recog.onend = () => setIsListeningVoice(false);
+      recog.start();
+    } catch {
+      setIsListeningVoice(false);
+    }
+  };
+
+  useEffect(() => {
+    (window as any).__onAndroidVoiceReply = (jsonStr: string) => {
+      try {
+        const parsed = JSON.parse(jsonStr);
+        if (parsed.status === 'listening') {
+          setIsListeningVoice(true);
+        } else if (parsed.status === 'partial') {
+          setHeardText(parsed.text || '');
+        } else if (parsed.status === 'result') {
+          setIsListeningVoice(false);
+          setHeardText(parsed.text || '');
+          const intent = matchMedicineVoiceIntent(parsed.text || '');
+          if (intent === 'taken') {
+            speakAlertHindi('ठीक है, गोली खा ली दर्ज हो गई।');
+            handleMarkTaken();
+          } else if (intent === 'snooze') {
+            speakAlertHindi('ठीक है, 30 मिनट बाद फिर याद दिलाऊँगा।');
+            handleSnooze30Min();
+          }
+        } else {
+          setIsListeningVoice(false);
+        }
+      } catch {}
+    };
+    return () => {
+      delete (window as any).__onAndroidVoiceReply;
+    };
+  });
+
   const handleAnswerCall = () => {
     setCallAnswered(true);
     if (ringIntervalRef.current) {
@@ -471,7 +613,14 @@ export function MedicineAlarmController() {
       ringIntervalRef.current = null;
     }
     if (activeRing) {
-      speakAlertHindi(buildHindiVoiceScript(activeRing));
+      const script = buildHindiVoiceScript(activeRing);
+      speakAlertHindi(script);
+      // Automatically open Hindi mic after speaking (~7s) so user can reply "हाँ / खा ली" or "खा रहा हूँ"
+      if (autoListenTimerRef.current) clearTimeout(autoListenTimerRef.current);
+      const waitMs = Math.min(11000, Math.max(5500, script.length * 48));
+      autoListenTimerRef.current = setTimeout(() => {
+        startVoiceReplyListen();
+      }, waitMs);
     }
   };
 
@@ -627,9 +776,6 @@ export function MedicineAlarmController() {
                           {m.doseQty || '1 गोली'}
                         </span>
                       </div>
-                      <p className="text-[11px] text-ink-muted">
-                        <strong>कारण:</strong> {m.purpose} {m.reasonDetail ? `(${m.reasonDetail})` : ''}
-                      </p>
                       {typeof m.remainingPills === 'number' && (
                         <p className="text-[11px] font-bold text-coral">
                           📊 आपकी {m.remainingPills} गोली खाना अभी बचा है
@@ -654,9 +800,6 @@ export function MedicineAlarmController() {
                           {m.doseQty || '1 गोली'}
                         </span>
                       </div>
-                      <p className="text-[11px] text-ink-muted">
-                        <strong>कारण:</strong> {m.purpose} {m.reasonDetail ? `(${m.reasonDetail})` : ''}
-                      </p>
                       {typeof m.remainingPills === 'number' && (
                         <p className="text-[11px] font-bold text-coral">
                           📊 आपकी {m.remainingPills} गोली खाना अभी बचा है
@@ -681,8 +824,8 @@ export function MedicineAlarmController() {
                           {m.doseQty || '1 गोली'}
                         </span>
                       </div>
-                      <p className="text-[11px] text-ink-muted">
-                        <strong>कारण:</strong> {m.purpose} • {getMealRelationHindi(m.mealRelation)}
+                      <p className="text-[10px] text-ink-muted">
+                        {getMealRelationHindi(m.mealRelation)}
                       </p>
                       {typeof m.remainingPills === 'number' && (
                         <p className="text-[11px] font-bold text-coral">
@@ -695,8 +838,35 @@ export function MedicineAlarmController() {
               )}
             </div>
 
-            {/* Two Big User Decision Buttons: Taken vs Going to Eat (30-min Retry) */}
+            {/* Voice Reply Bar + Two Big Decision Buttons */}
             <div className="p-4 bg-paper-dim/30 border-t border-paper-dim space-y-2">
+              <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-navy/5 border border-gold/40">
+                <div className="min-w-0 flex-1 text-[11px]">
+                  <p className="font-bold text-ink">
+                    {isListeningVoice
+                      ? '🎙️ सुन रहा हूँ... बोलें: "हाँ / खा ली" या "अभी खा रहा हूँ"'
+                      : '🎙️ बोलकर भी जवाब दे सकते हैं ("हाँ / खा ली" या "खा रहा हूँ")'}
+                  </p>
+                  {heardText && (
+                    <p className="text-[10px] text-emerald-700 font-semibold truncate">
+                      सुना गया: &ldquo;{heardText}&rdquo;
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => (isListeningVoice ? stopVoiceListening() : startVoiceReplyListen())}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0 ${
+                    isListeningVoice
+                      ? 'bg-coral text-white animate-pulse'
+                      : 'bg-navy text-gold hover:bg-navy-light'
+                  }`}
+                >
+                  {isListeningVoice ? <MicOff size={13} /> : <Mic size={13} />}
+                  <span>{isListeningVoice ? 'रोकें' : 'बोलकर जवाब दें'}</span>
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={handleMarkTaken}
