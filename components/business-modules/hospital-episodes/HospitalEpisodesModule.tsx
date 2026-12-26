@@ -4,7 +4,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   HeartPulse, Plus, Trash2, Calendar, FileText, Pill, DollarSign,
   Eye, Printer, CheckCircle2, Clock, Users, Edit3, ShieldCheck,
-  TestTube2, X, Wallet, Sparkles, Tag, Download, Briefcase, Banknote, Loader2
+  TestTube2, X, Wallet, Sparkles, Tag, Download, Briefcase, Banknote, Loader2, GitMerge
 } from 'lucide-react';
 import { Mono } from '@/components/ui/Mono';
 import { useFamilyStore } from '@/lib/store/familyStore';
@@ -278,6 +278,52 @@ export function HospitalEpisodesModule() {
   // Custom Category inline creator
   const [isCreatingCategory, setIsCreatingCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
+
+  // Episode Merge Modal (Combine 2 episodes into 1)
+  const [isMergeEpOpen, setIsMergeEpOpen] = useState(false);
+  const [mergeSourceEpId, setMergeSourceEpId] = useState('');
+
+  const handleOpenMergeEpisode = () => {
+    if (!activeEp) return;
+    const candidates = episodes.filter((e) => e.id !== activeEp.id);
+    if (candidates.length === 0) return;
+    const samePatient = candidates.find((e) => e.patientName === activeEp.patientName);
+    setMergeSourceEpId(samePatient?.id || candidates[0].id);
+    setIsMergeEpOpen(true);
+  };
+
+  const handleConfirmMergeEpisode = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEp || !mergeSourceEpId || mergeSourceEpId === activeEp.id) return;
+    const srcEp = episodes.find((ep) => ep.id === mergeSourceEpId);
+    if (!srcEp) return;
+
+    const dedupeById = <T extends { id: string }>(primary: T[], secondary: T[]): T[] => {
+      const map = new Map<string, T>();
+      primary.forEach((item) => map.set(item.id, item));
+      secondary.forEach((item) => {
+        if (!map.has(item.id)) map.set(item.id, item);
+      });
+      return Array.from(map.values());
+    };
+
+    const mergedEp: HospitalEpisode = {
+      ...activeEp,
+      bills: dedupeById(activeEp.bills || [], srcEp.bills || []),
+      reports: dedupeById(activeEp.reports || [], srcEp.reports || []),
+      advances: dedupeById(activeEp.advances || [], srcEp.advances || []),
+      packageAmount: activeEp.packageAmount || srcEp.packageAmount,
+      insuranceClaimedAmount:
+        Number(activeEp.insuranceClaimedAmount || 0) + Number(srcEp.insuranceClaimedAmount || 0),
+    };
+
+    const updated = episodes
+      .filter((ep) => ep.id !== srcEp.id)
+      .map((ep) => (ep.id === activeEp.id ? mergedEp : ep));
+
+    setEpisodes(updated);
+    setIsMergeEpOpen(false);
+  };
 
   // Daily Report Modal (Date-wise inside an Episode)
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
@@ -1248,6 +1294,16 @@ export function HospitalEpisodesModule() {
                       >
                         <Pill size={11} /> डिस्चार्ज दवाइयाँ
                       </button>
+                      {episodes.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={handleOpenMergeEpisode}
+                          className="px-2 py-0.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                          title="किसी दूसरे एपिसोड के सभी बिल व रिपोर्ट्स इसमें मिलाकर 1 एपिसोड बनाएं"
+                        >
+                          <GitMerge size={11} /> मर्ज करें
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => printEpisodePdfSummary(activeEp, allCategories)}
@@ -2674,6 +2730,80 @@ export function HospitalEpisodesModule() {
                 </button>
                 <button type="submit" className="flex-1 py-2.5 rounded-xl bg-gold text-navy font-bold cursor-pointer">
                   {editingAdvanceId ? 'अपडेट करें' : 'पेमेंट सेव करें'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL 8: MERGE ANOTHER EPISODE INTO ACTIVE EPISODE       */}
+      {/* ======================================================== */}
+      {isMergeEpOpen && activeEp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy-dark/60 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-paper rounded-2xl shadow-xl p-5 border border-paper-dim space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-ink flex items-center gap-1.5">
+                <GitMerge size={16} className="text-amber-700" />
+                दो एपिसोड को एक में मर्ज करें
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsMergeEpOpen(false)}
+                className="text-ink-muted hover:text-ink cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs">
+              <span className="text-ink-muted block text-[10px]">मुख्य एपिसोड (जिसमें सारा डेटा जुड़ेगा):</span>
+              <strong className="text-ink">
+                🏥 {activeEp.title} ({activeEp.patientName}) — {activeEp.bills.length} बिल
+              </strong>
+            </div>
+
+            <form onSubmit={handleConfirmMergeEpisode} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">
+                  किस दूसरे एपिसोड का डेटा इसमें लाकर जोड़ना है?
+                </label>
+                <select
+                  value={mergeSourceEpId}
+                  onChange={(e) => setMergeSourceEpId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                >
+                  {episodes
+                    .filter((e) => e.id !== activeEp.id)
+                    .map((ep) => {
+                      const tot = computeEpisodeBillingSummary(ep).grandTotalCost;
+                      return (
+                        <option key={ep.id} value={ep.id}>
+                          {ep.title} ({ep.patientName}) — {ep.bills.length} बिल • ₹{tot.toLocaleString('en-IN')}
+                        </option>
+                      );
+                    })}
+                </select>
+              </div>
+
+              <p className="text-[11px] text-ink-muted leading-relaxed">
+                चुनते ही दूसरे एपिसोड के सभी बिल, एडवांस व रिपोर्ट्स <strong>{activeEp.title}</strong> में सुरक्षित जुड़ जाएंगे और सिर्फ <strong>1 ही एपिसोड</strong> बचेगा। इसके बाद आप चाहें तो पुरानी ₹29,000 वाली एंट्री 🗑️ से डिलीट कर सकते हैं।
+              </p>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsMergeEpOpen(false)}
+                  className="flex-1 py-2 rounded-xl bg-paper-dim text-ink font-semibold cursor-pointer"
+                >
+                  रद्द करें
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-navy font-bold cursor-pointer"
+                >
+                  🔀 एक एपिसोड में मिलाएं
                 </button>
               </div>
             </form>

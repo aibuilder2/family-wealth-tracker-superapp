@@ -243,8 +243,17 @@ export default function SettingsPage() {
     setIsBusy(true);
     try {
       const text = await file.text();
-      const res = await restoreFullBackupFromJson(text);
-      setBackupStatus(`🎉 सफलता! ${res.keysRestored} डेटा रिकॉर्ड व ${res.mediaRestored} फ़ोटो/PDF वापस आ गए! होम पेज खुल रहा है...`);
+      const res = await mergeBackupFromJson(text);
+      try {
+        const user = getActiveUser();
+        const unifiedPayload = await createFullBackupPayload(false);
+        await fetch('/api/cloud-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user, snapshot: unifiedPayload, force: true }),
+        });
+      } catch {}
+      setBackupStatus(`🎉 सुरक्षित मर्ज पूरा! ${res.keysMerged} नए/अपडेट रिकॉर्ड व ${res.mediaRestored} फ़ोटो/PDF जुड़ गए (मौजूदा डेटा सुरक्षित है)! होम पेज खुल रहा है...`);
       setTimeout(() => {
         window.location.href = '/home';
       }, 1400);
@@ -259,8 +268,17 @@ export default function SettingsPage() {
     if (!pasteJson.trim()) return;
     setIsBusy(true);
     try {
-      const res = await restoreFullBackupFromJson(pasteJson);
-      setBackupStatus(`🎉 सफलता! ${res.keysRestored} डेटा रिकॉर्ड रिस्टोर हो गए! होम पेज खुल रहा है...`);
+      const res = await mergeBackupFromJson(pasteJson);
+      try {
+        const user = getActiveUser();
+        const unifiedPayload = await createFullBackupPayload(false);
+        await fetch('/api/cloud-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user, snapshot: unifiedPayload, force: true }),
+        });
+      } catch {}
+      setBackupStatus(`🎉 सुरक्षित मर्ज पूरा! ${res.keysMerged} डेटा रिकॉर्ड आपके मौजूदा डेटा में जुड़ गए! होम पेज खुल रहा है...`);
       setTimeout(() => {
         window.location.href = '/home';
       }, 1400);
