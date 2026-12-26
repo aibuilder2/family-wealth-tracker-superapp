@@ -9,6 +9,42 @@
 
 const MEDIA_DB_NAME = 'fwa_medical_media_db';
 const MEDIA_STORE_NAME = 'attachments';
+const DELETED_IDS_KEY = 'fwa_deleted_sync_ids';
+
+export function markSyncIdsDeleted(ids: string[]): void {
+  if (typeof window === 'undefined' || !Array.isArray(ids) || ids.length === 0) return;
+  try {
+    const raw = window.localStorage.getItem(DELETED_IDS_KEY);
+    const existing: string[] = raw ? JSON.parse(raw) : [];
+    const combined = Array.from(new Set([...existing, ...ids.map(String)])).slice(-500);
+    window.localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(combined));
+  } catch {}
+}
+
+function getDeletedIdsSet(cloudLs?: Record<string, string>): Set<string> {
+  const set = new Set<string>();
+  try {
+    if (typeof window !== 'undefined') {
+      const { rawGet } = getRawStorageAccess();
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && (k === DELETED_IDS_KEY || k.endsWith(`__${DELETED_IDS_KEY}`))) {
+          const parsed = JSON.parse(rawGet(k) || '[]');
+          if (Array.isArray(parsed)) parsed.forEach((id) => set.add(String(id)));
+        }
+      }
+    }
+    if (cloudLs) {
+      for (const [k, val] of Object.entries(cloudLs)) {
+        if ((k === DELETED_IDS_KEY || k.endsWith(`__${DELETED_IDS_KEY}`)) && val) {
+          const parsed = JSON.parse(val);
+          if (Array.isArray(parsed)) parsed.forEach((id) => set.add(String(id)));
+        }
+      }
+    }
+  } catch {}
+  return set;
+}
 
 export interface FullAppBackupPayload {
   backupVersion: 1;
@@ -106,18 +142,26 @@ async function restoreAllMediaEntries(mediaData: Record<string, string>): Promis
   }
 }
 
-function mergeById<T extends Record<string, any>>(localArr: T[], cloudArr: T[]): T[] {
+function mergeById<T extends Record<string, any>>(
+  localArr: T[],
+  cloudArr: T[],
+  deletedIds: Set<string> = new Set()
+): T[] {
   const map = new Map<string, T>();
-  // Seed with cloud items first
+  // Seed with cloud items first (excluding explicitly deleted items)
   for (const item of cloudArr) {
     if (item && typeof item === 'object' && item.id !== undefined) {
-      map.set(String(item.id), item);
+      const key = String(item.id);
+      if (!deletedIds.has(key)) {
+        map.set(key, item);
+      }
     }
   }
   // Overlay local items while preserving attachments from either side
   for (const item of localArr) {
     if (!item || typeof item !== 'object' || item.id === undefined) continue;
     const key = String(item.id);
+    if (deletedIds.has(key)) continue;
     const prev = map.get(key);
     if (!prev) {
       map.set(key, item);
@@ -136,14 +180,21 @@ function mergeById<T extends Record<string, any>>(localArr: T[], cloudArr: T[]):
   return Array.from(map.values());
 }
 
-function mergeHospitalEpisodes(localEps: any[], cloudEps: any[]): any[] {
+function mergeHospitalEpisodes(
+  localEps: any[],
+  cloudEps: any[],
+  deletedIds: Set<string> = new Set()
+): any[] {
   const map = new Map<string, any>();
   for (const ep of cloudEps) {
-    if (ep && ep.id) map.set(String(ep.id), ep);
+    if (ep && ep.id && !deletedIds.has(String(ep.id))) {
+      map.set(String(ep.id), ep);
+    }
   }
   for (const localEp of localEps) {
     if (!localEp || !localEp.id) continue;
     const key = String(localEp.id);
+    if (deletedIds.has(key)) continue;
     const cloudEp = map.get(key);
     if (!cloudEp) {
       map.set(key, localEp);
@@ -153,21 +204,27 @@ function mergeHospitalEpisodes(localEps: any[], cloudEps: any[]): any[] {
         ...localEp,
         packageAmount: localEp.packageAmount ?? cloudEp.packageAmount,
         billingMode: localEp.billingMode || cloudEp.billingMode,
+        expenseBearerType: localEp.expenseBearerType || cloudEp.expenseBearerType,
+        expenseBearerMemberId: localEp.expenseBearerMemberId || cloudEp.expenseBearerMemberId,
+        expenseBearerMemberName: localEp.expenseBearerMemberName || cloudEp.expenseBearerMemberName,
         insuranceClaimedAmount: Math.max(
           Number(localEp.insuranceClaimedAmount || 0),
           Number(cloudEp.insuranceClaimedAmount || 0)
         ),
         bills: mergeById(
           Array.isArray(localEp.bills) ? localEp.bills : [],
-          Array.isArray(cloudEp.bills) ? cloudEp.bills : []
+          Array.isArray(cloudEp.bills) ? cloudEp.bills : [],
+          deletedIds
         ),
         reports: mergeById(
           Array.isArray(localEp.reports) ? localEp.reports : [],
-          Array.isArray(cloudEp.reports) ? cloudEp.reports : []
+          Array.isArray(cloudEp.reports) ? cloudEp.reports : [],
+          deletedIds
         ),
         advances: mergeById(
           Array.isArray(localEp.advances) ? localEp.advances : [],
-          Array.isArray(cloudEp.advances) ? cloudEp.advances : []
+          Array.isArray(cloudEp.advances) ? cloudEp.advances : [],
+          deletedIds
         ),
       });
     }
@@ -194,7 +251,12 @@ function deepMergeObjects(localObj: Record<string, any>, cloudObj: Record<string
   return result;
 }
 
-function mergeStorageValue(key: string, localRaw: string | null, cloudRaw: string): string {
+function mergeStorageValue(
+  key: string,
+  localRaw: string | null,
+  cloudRaw: string,
+  deletedIds: Set<string>
+): string {
   if (!localRaw || localRaw === cloudRaw) return cloudRaw;
 
   try {
@@ -203,13 +265,13 @@ function mergeStorageValue(key: string, localRaw: string | null, cloudRaw: strin
 
     if (Array.isArray(localParsed) && Array.isArray(cloudParsed)) {
       if (key.includes('fwa_hospital_episodes')) {
-        return JSON.stringify(mergeHospitalEpisodes(localParsed, cloudParsed));
+        return JSON.stringify(mergeHospitalEpisodes(localParsed, cloudParsed, deletedIds));
       }
       const hasIds =
         localParsed.some((x) => x && typeof x === 'object' && x.id !== undefined) ||
         cloudParsed.some((x) => x && typeof x === 'object' && x.id !== undefined);
       if (hasIds) {
-        return JSON.stringify(mergeById(localParsed, cloudParsed));
+        return JSON.stringify(mergeById(localParsed, cloudParsed, deletedIds));
       }
       // Deduplicated union for primitive arrays
       const combined = Array.from(new Set([...localParsed, ...cloudParsed]));
@@ -241,8 +303,9 @@ export function cloudHasMissingData(
   localLs: Record<string, string>,
   cloudLs: Record<string, string>
 ): boolean {
+  const deletedIds = getDeletedIdsSet(cloudLs);
   for (const [k, cloudVal] of Object.entries(cloudLs || {})) {
-    if (!k.startsWith('fwa_') || k === 'fwa_active_user' || k.startsWith('fwa_cloud_')) continue;
+    if (!k.startsWith('fwa_') || k === 'fwa_active_user' || k.startsWith('fwa_cloud_') || k.endsWith(`__${DELETED_IDS_KEY}`) || k === DELETED_IDS_KEY) continue;
     const localVal = localLs[k];
     if (!localVal) {
       if (cloudVal && cloudVal !== '[]' && cloudVal !== '{}' && cloudVal.length > 2) {
@@ -255,20 +318,26 @@ export function cloudHasMissingData(
       const cParsed = JSON.parse(cloudVal);
       if (Array.isArray(lParsed) && Array.isArray(cParsed)) {
         const lIds = new Set(lParsed.map((x: any) => String(x?.id || JSON.stringify(x))));
-        if (cParsed.some((x: any) => !lIds.has(String(x?.id || JSON.stringify(x))))) {
+        if (
+          cParsed.some((x: any) => {
+            const xid = String(x?.id || JSON.stringify(x));
+            return !deletedIds.has(xid) && !lIds.has(xid);
+          })
+        ) {
           return true;
         }
         // Check nested bills/reports/advances inside matching episodes
         if (k.includes('fwa_hospital_episodes')) {
           for (const cep of cParsed) {
+            if (!cep?.id || deletedIds.has(String(cep.id))) continue;
             const lep = lParsed.find((e: any) => e?.id === cep?.id);
             if (!lep) return true;
             const lbIds = new Set((lep.bills || []).map((b: any) => b.id));
-            if ((cep.bills || []).some((b: any) => !lbIds.has(b.id))) return true;
+            if ((cep.bills || []).some((b: any) => !deletedIds.has(String(b.id)) && !lbIds.has(b.id))) return true;
             const lrIds = new Set((lep.reports || []).map((r: any) => r.id));
-            if ((cep.reports || []).some((r: any) => !lrIds.has(r.id))) return true;
+            if ((cep.reports || []).some((r: any) => !deletedIds.has(String(r.id)) && !lrIds.has(r.id))) return true;
             const laIds = new Set((lep.advances || []).map((a: any) => a.id));
-            if ((cep.advances || []).some((a: any) => !laIds.has(a.id))) return true;
+            if ((cep.advances || []).some((a: any) => !deletedIds.has(String(a.id)) && !laIds.has(a.id))) return true;
           }
         }
       } else if (
@@ -355,6 +424,7 @@ export async function mergeBackupFromJson(
   }
 
   const { rawGet, rawSet } = getRawStorageAccess();
+  const deletedIds = getDeletedIdsSet(parsed.localStorageData);
   const entries = Object.entries(parsed.localStorageData);
   let keysMerged = 0;
 
@@ -362,7 +432,7 @@ export async function mergeBackupFromJson(
     if (!k.startsWith('fwa_') || typeof v !== 'string') continue;
     if (k === 'fwa_active_user' || k.startsWith('fwa_cloud_') || k === SAFETY_UNDO_KEY) continue;
     const existing = rawGet(k);
-    const merged = mergeStorageValue(k, existing, v);
+    const merged = mergeStorageValue(k, existing, v, deletedIds);
     if (merged !== existing) {
       rawSet(k, merged);
       keysMerged++;

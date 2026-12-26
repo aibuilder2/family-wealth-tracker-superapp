@@ -91,6 +91,9 @@ export interface HospitalEpisode {
   insuranceClaimedAmount: number;
   billingMode?: 'package' | 'itemized';
   packageAmount?: number; // एकमुश्त पैकेज या तय फाइनल अस्पताल बिल (₹)
+  expenseBearerType?: 'family_shared' | 'individual_member'; // परिवार साझा या किसी एक सदस्य का अपना ज़िम्मा
+  expenseBearerMemberId?: string;
+  expenseBearerMemberName?: string;
   advances?: EpisodeAdvance[];
   bills: HospitalBill[];
   reports?: EpisodeDailyReport[];
@@ -229,6 +232,7 @@ export interface PayerSummary {
   pendingAmount: number;
   billCount: number;
   pendingBillIds: string[];
+  isOwnResponsibility?: boolean;
 }
 
 export function getCategoryLabel(categoryId: string, allCategories: BillCategoryDef[]): string {
@@ -249,14 +253,17 @@ export function getReportTypeLabel(t: DailyReportType): string {
 
 export function computeEpisodePayerSummaries(
   bills: HospitalBill[],
-  advances: EpisodeAdvance[] = []
+  advances: EpisodeAdvance[] = [],
+  episode?: Pick<HospitalEpisode, 'expenseBearerType' | 'expenseBearerMemberId' | 'expenseBearerMemberName'>
 ): PayerSummary[] {
   const map = new Map<string, PayerSummary>();
+  const isIndividualBearer = episode?.expenseBearerType === 'individual_member';
 
   const addEntry = (entry: {
     id: string;
     amount: number;
     paidByType?: PaidByType;
+    paidById?: string;
     paidByName?: string;
     settlementStatus?: SettlementStatus;
   }) => {
@@ -264,11 +271,20 @@ export function computeEpisodePayerSummaries(
     const pName =
       entry.paidByName?.trim() ||
       (pType === 'central_fund'
-        ? 'परिवार केंद्रीय कोष'
+        ? (isIndividualBearer && episode?.expenseBearerMemberName
+            ? episode.expenseBearerMemberName
+            : 'परिवार केंद्रीय कोष')
         : pType === 'insurance_cashless'
         ? 'बीमा कंपनी (Cashless)'
         : 'अंकुश / परिवार');
     const key = `${pType}::${pName.toLowerCase()}`;
+
+    const matchesBearer = Boolean(
+      isIndividualBearer &&
+        ((episode?.expenseBearerMemberId && entry.paidById === episode.expenseBearerMemberId) ||
+          (episode?.expenseBearerMemberName &&
+            pName.toLowerCase() === episode.expenseBearerMemberName.toLowerCase()))
+    );
 
     const existing = map.get(key) || {
       payerKey: key,
@@ -279,11 +295,14 @@ export function computeEpisodePayerSummaries(
       pendingAmount: 0,
       billCount: 0,
       pendingBillIds: [],
+      isOwnResponsibility: matchesBearer,
     };
 
-    const isPending = entry.settlementStatus === 'pending';
+    // Individual responsible member's own expenses never become "pending family reimbursement"
+    const isPending = matchesBearer ? false : entry.settlementStatus === 'pending';
     existing.totalPaid += entry.amount;
     existing.billCount += 1;
+    if (matchesBearer) existing.isOwnResponsibility = true;
     if (isPending) {
       existing.pendingAmount += entry.amount;
       existing.pendingBillIds.push(entry.id);
@@ -311,7 +330,7 @@ export function printEpisodePdfSummary(
   }
 
   const billing = computeEpisodeBillingSummary(ep);
-  const payers = computeEpisodePayerSummaries(ep.bills, ep.advances || []);
+  const payers = computeEpisodePayerSummaries(ep.bills, ep.advances || [], ep);
 
   const advanceRows = (ep.advances || [])
     .slice()
@@ -401,7 +420,11 @@ export function printEpisodePdfSummary(
         </div>
         <h1>🏥 ${ep.title}</h1>
         <div class="sub">
-          मरीज़: <strong>${ep.patientName}</strong> • अस्पताल: <strong>${ep.hospitalName}</strong> • डॉक्टर: <strong>${ep.doctorName}</strong> • भर्ती तिथि: ${ep.startDate}
+          मरीज़: <strong>${ep.patientName}</strong> • अस्पताल: <strong>${ep.hospitalName}</strong> • डॉक्टर: <strong>${ep.doctorName}</strong> • भर्ती तिथि: ${ep.startDate}${
+            ep.expenseBearerType === 'individual_member' && ep.expenseBearerMemberName
+              ? ` • खर्च ज़िम्मेदारी: <strong>${ep.expenseBearerMemberName} (व्यक्तिगत)</strong>`
+              : ' • खर्च ज़िम्मेदारी: <strong>परिवार साझा</strong>'
+          }
         </div>
         <div class="cards">
           ${billing.packageAmount > 0 ? `<div class="card"><small>तय पैकेज / फाइनल बिल</small><strong>₹${billing.packageAmount.toLocaleString('en-IN')}</strong></div>` : ''}

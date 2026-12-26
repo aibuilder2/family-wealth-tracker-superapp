@@ -7,6 +7,7 @@ import android.app.AlarmManager;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.app.PendingIntent;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -25,6 +26,7 @@ import android.os.Message;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
+import android.widget.Toast;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -52,7 +54,10 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -767,6 +772,89 @@ public class MainActivity extends AppCompatActivity {
                     startActivity(intent);
                 } catch (Exception ignored) {}
             });
+        }
+
+        private byte[] decodePayloadBytes(String payload) {
+            if (payload == null) return new byte[0];
+            if (payload.startsWith("data:")) {
+                int comma = payload.indexOf(',');
+                if (comma > 0) {
+                    String meta = payload.substring(0, comma);
+                    String body = payload.substring(comma + 1);
+                    if (meta.contains(";base64")) {
+                        return Base64.decode(body, Base64.DEFAULT);
+                    }
+                    return Uri.decode(body).getBytes(StandardCharsets.UTF_8);
+                }
+            }
+            return payload.getBytes(StandardCharsets.UTF_8);
+        }
+
+        @JavascriptInterface
+        public boolean downloadFileFromData(String fileName, String mimeType, String payload) {
+            try {
+                byte[] bytes = decodePayloadBytes(payload);
+                String safeName = (fileName == null || fileName.trim().isEmpty())
+                        ? ("family-wealth-" + System.currentTimeMillis() + ".json")
+                        : fileName.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+                String safeMime = (mimeType == null || mimeType.isEmpty()) ? "application/octet-stream" : mimeType;
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FamilyWealth");
+                    Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri != null) {
+                        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                            if (os != null) os.write(bytes);
+                        }
+                        runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                                "✅ Downloads/FamilyWealth में सेव हुआ: " + safeName, Toast.LENGTH_LONG).show());
+                        return true;
+                    }
+                } else {
+                    File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (dir != null && !dir.exists()) dir.mkdirs();
+                    File outFile = new File(dir, safeName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(bytes);
+                    }
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                            "✅ सेव हुआ: " + outFile.getAbsolutePath(), Toast.LENGTH_LONG).show());
+                    return true;
+                }
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                        "⚠️ फ़ाइल सेव नहीं हो सकी: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+            }
+            return false;
+        }
+
+        @JavascriptInterface
+        public boolean shareFileFromData(String fileName, String mimeType, String payload) {
+            try {
+                byte[] bytes = decodePayloadBytes(payload);
+                String safeName = (fileName == null || fileName.trim().isEmpty())
+                        ? ("family-wealth-backup-" + System.currentTimeMillis() + ".json")
+                        : fileName.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+                String safeMime = (mimeType == null || mimeType.isEmpty()) ? "application/octet-stream" : mimeType;
+
+                File outFile = new File(getCacheDir(), safeName);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(bytes);
+                }
+                Uri contentUri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", outFile);
+                Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                shareIntent.setType(safeMime);
+                shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                shareIntent.putExtra(Intent.EXTRA_SUBJECT, "Family Wealth SuperApp Backup");
+                shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                runOnUiThread(() -> startActivity(Intent.createChooser(shareIntent, "बैकअप फ़ाइल भेजें / सेव करें")));
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
         }
     }
 

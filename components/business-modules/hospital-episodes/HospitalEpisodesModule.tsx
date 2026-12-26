@@ -9,6 +9,7 @@ import {
 import { Mono } from '@/components/ui/Mono';
 import { useFamilyStore } from '@/lib/store/familyStore';
 import { StoredMediaAttachment, getAttachmentDataUrl } from '@/lib/utils/mediaStorage';
+import { markSyncIdsDeleted } from '@/lib/utils/fullBackupRestore';
 import {
   BillCategoryDef,
   DEFAULT_BILL_CATEGORIES,
@@ -130,9 +131,35 @@ export function HospitalEpisodesModule() {
         }
       } catch {}
     };
+    const onCloudMerged = () => {
+      try {
+        const epRaw = localStorage.getItem('fwa_hospital_episodes_v1');
+        if (epRaw) {
+          const parsed = JSON.parse(epRaw);
+          if (Array.isArray(parsed)) setEpisodes(parsed.filter((e: any) => e?.id !== 'ep-1'));
+        }
+        const catRaw = localStorage.getItem('fwa_hospital_custom_categories_v1');
+        if (catRaw) {
+          const parsed = JSON.parse(catRaw);
+          if (Array.isArray(parsed)) setCustomCategories(parsed);
+        }
+        const medRaw = localStorage.getItem('fwa_member_medicines_v1');
+        if (medRaw) {
+          const parsed = JSON.parse(medRaw);
+          if (Array.isArray(parsed)) setMedicines(parsed);
+        }
+        const rtRaw = localStorage.getItem('fwa_member_routine_tests_v1');
+        if (rtRaw) {
+          const parsed = JSON.parse(rtRaw);
+          if (Array.isArray(parsed)) setRoutineTests(parsed);
+        }
+      } catch {}
+    };
     window.addEventListener('fwa-medicine-updated', onMedSyncFromAlarm);
+    window.addEventListener('fwa-cloud-data-merged', onCloudMerged);
     return () => {
       window.removeEventListener('fwa-medicine-updated', onMedSyncFromAlarm);
+      window.removeEventListener('fwa-cloud-data-merged', onCloudMerged);
     };
   }, []);
 
@@ -173,6 +200,7 @@ export function HospitalEpisodesModule() {
   const [epBillingMode, setEpBillingMode] = useState<'package' | 'itemized'>('package');
   const [epPackageAmount, setEpPackageAmount] = useState<number | ''>('');
   const [epInitialAdvance, setEpInitialAdvance] = useState<number | ''>('');
+  const [epBearerSelect, setEpBearerSelect] = useState<string>('FAMILY_SHARED');
 
   useEffect(() => {
     if (members.length > 0 && !members.some((m) => m.name === patientName)) {
@@ -180,13 +208,15 @@ export function HospitalEpisodesModule() {
     }
   }, [members]);
 
-  // Insurance, Package & Status Modal
+  // Insurance, Package, Cost Responsibility & Status Modal
   const [isEditEpMetaOpen, setIsEditEpMetaOpen] = useState(false);
   const [editEpStatus, setEditEpStatus] = useState<HospitalEpisode['status']>('ongoing');
   const [editEpBillingMode, setEditEpBillingMode] = useState<'package' | 'itemized'>('itemized');
   const [editEpPackageAmt, setEditEpPackageAmt] = useState<number | ''>(0);
   const [editEpInsuranceAmt, setEditEpInsuranceAmt] = useState<number | ''>(0);
   const [editEpDischargeDate, setEditEpDischargeDate] = useState('');
+  const [editEpBearerSelect, setEditEpBearerSelect] = useState<string>('FAMILY_SHARED');
+  const [editApplyBearerToExisting, setEditApplyBearerToExisting] = useState(false);
 
   // Add/Edit Advance / Remaining Payment Modal
   const [isAdvanceModalOpen, setIsAdvanceModalOpen] = useState(false);
@@ -297,6 +327,7 @@ export function HospitalEpisodesModule() {
     if (!activeEp || !mergeSourceEpId || mergeSourceEpId === activeEp.id) return;
     const srcEp = episodes.find((ep) => ep.id === mergeSourceEpId);
     if (!srcEp) return;
+    markSyncIdsDeleted([srcEp.id]);
 
     const dedupeById = <T extends { id: string }>(primary: T[], secondary: T[]): T[] => {
       const map = new Map<string, T>();
@@ -355,6 +386,8 @@ export function HospitalEpisodesModule() {
     if (!epTitle.trim() || !hospitalName.trim()) return;
 
     const matchedMember = members.find((m) => m.name === patientName);
+    const bearerMember =
+      epBearerSelect !== 'FAMILY_SHARED' ? members.find((m) => m.id === epBearerSelect) : undefined;
     const pkgAmt = Number(epPackageAmount || 0);
     const initAdv = Number(epInitialAdvance || 0);
     const initialAdvances: EpisodeAdvance[] =
@@ -365,8 +398,9 @@ export function HospitalEpisodesModule() {
               date: epStartDate,
               amount: initAdv,
               note: 'भर्ती समय एडवांस जमा',
-              paidByType: 'central_fund',
-              paidByName: 'परिवार केंद्रीय कोष',
+              paidByType: bearerMember ? 'member' : 'central_fund',
+              paidById: bearerMember?.id,
+              paidByName: bearerMember ? bearerMember.name : 'परिवार केंद्रीय कोष',
               paymentMode: 'upi',
               settlementStatus: 'settled',
               settledDate: epStartDate,
@@ -388,6 +422,9 @@ export function HospitalEpisodesModule() {
       insuranceClaimedAmount: 0,
       billingMode: epBillingMode,
       packageAmount: pkgAmt > 0 ? pkgAmt : undefined,
+      expenseBearerType: bearerMember ? 'individual_member' : 'family_shared',
+      expenseBearerMemberId: bearerMember?.id,
+      expenseBearerMemberName: bearerMember?.name,
       advances: initialAdvances,
       bills: [],
       reports: [],
@@ -403,10 +440,12 @@ export function HospitalEpisodesModule() {
     setDoctorName('');
     setEpPackageAmount('');
     setEpInitialAdvance('');
+    setEpBearerSelect('FAMILY_SHARED');
   };
 
   const handleDeleteEpisode = (epId: string) => {
     if (!confirm('क्या आप इस पूरे अस्पताल एपिसोड और इसके सभी बिल/रिपोर्ट हटाना चाहते हैं?')) return;
+    markSyncIdsDeleted([epId]);
     const remaining = episodes.filter((e) => e.id !== epId);
     setEpisodes(remaining);
     if (selectedEpId === epId) {
@@ -423,6 +462,12 @@ export function HospitalEpisodesModule() {
     setEditEpPackageAmt(activeEp.packageAmount || '');
     setEditEpInsuranceAmt(activeEp.insuranceClaimedAmount || 0);
     setEditEpDischargeDate(activeEp.dischargeDate || '');
+    setEditEpBearerSelect(
+      activeEp.expenseBearerType === 'individual_member' && activeEp.expenseBearerMemberId
+        ? activeEp.expenseBearerMemberId
+        : 'FAMILY_SHARED'
+    );
+    setEditApplyBearerToExisting(false);
     setIsEditEpMetaOpen(true);
   };
 
@@ -430,19 +475,57 @@ export function HospitalEpisodesModule() {
     e.preventDefault();
     if (!activeEp) return;
     const pkgNum = Number(editEpPackageAmt || 0);
+    const bearerMember =
+      editEpBearerSelect !== 'FAMILY_SHARED'
+        ? members.find((m) => m.id === editEpBearerSelect)
+        : undefined;
+
     setEpisodes(
-      episodes.map((ep) =>
-        ep.id === activeEp.id
-          ? {
-              ...ep,
-              status: editEpStatus,
-              billingMode: editEpBillingMode,
-              packageAmount: pkgNum > 0 ? pkgNum : undefined,
-              insuranceClaimedAmount: Number(editEpInsuranceAmt || 0),
-              dischargeDate: editEpDischargeDate || undefined,
-            }
-          : ep
-      )
+      episodes.map((ep) => {
+        if (ep.id !== activeEp.id) return ep;
+        const nextBills =
+          bearerMember && editApplyBearerToExisting
+            ? (ep.bills || []).map((b) =>
+                b.paidByType === 'insurance_cashless'
+                  ? b
+                  : {
+                      ...b,
+                      paidByType: 'member' as PaidByType,
+                      paidById: bearerMember.id,
+                      paidByName: bearerMember.name,
+                      settlementStatus: 'settled' as SettlementStatus,
+                    }
+              )
+            : ep.bills;
+        const nextAdvs =
+          bearerMember && editApplyBearerToExisting
+            ? (ep.advances || []).map((a) =>
+                a.paidByType === 'insurance_cashless'
+                  ? a
+                  : {
+                      ...a,
+                      paidByType: 'member' as PaidByType,
+                      paidById: bearerMember.id,
+                      paidByName: bearerMember.name,
+                      settlementStatus: 'settled' as SettlementStatus,
+                    }
+              )
+            : ep.advances;
+
+        return {
+          ...ep,
+          status: editEpStatus,
+          billingMode: editEpBillingMode,
+          packageAmount: pkgNum > 0 ? pkgNum : undefined,
+          expenseBearerType: bearerMember ? 'individual_member' : 'family_shared',
+          expenseBearerMemberId: bearerMember?.id,
+          expenseBearerMemberName: bearerMember?.name,
+          insuranceClaimedAmount: Number(editEpInsuranceAmt || 0),
+          dischargeDate: editEpDischargeDate || undefined,
+          bills: nextBills,
+          advances: nextAdvs,
+        };
+      })
     );
     setIsEditEpMetaOpen(false);
   };
@@ -479,7 +562,11 @@ export function HospitalEpisodesModule() {
           ? 'भर्ती समय एडवांस जमा'
           : 'अगली किस्त / जमा'
       );
-      setAdvPaidBySelect('CENTRAL_FUND');
+      const defaultBearerId =
+        activeEp?.expenseBearerType === 'individual_member' && activeEp.expenseBearerMemberId
+          ? activeEp.expenseBearerMemberId
+          : 'CENTRAL_FUND';
+      setAdvPaidBySelect(defaultBearerId);
       setAdvOtherPayerName('');
       setAdvMode('upi');
       setAdvSettlementStatus('settled');
@@ -518,6 +605,7 @@ export function HospitalEpisodesModule() {
 
   const handleDeleteAdvance = (advId: string) => {
     if (!activeEp || !confirm('क्या आप यह एडवांस/पेमेंट एंट्री हटाना चाहते हैं?')) return;
+    markSyncIdsDeleted([advId]);
     setEpisodes(
       episodes.map((ep) =>
         ep.id === activeEp.id
@@ -582,7 +670,11 @@ export function HospitalEpisodesModule() {
       setBillNotes('');
       setIsClaimable(true);
       setBillIncludedInPackage(false);
-      setBillPaidBySelect('CENTRAL_FUND');
+      const defaultBearerId =
+        activeEp?.expenseBearerType === 'individual_member' && activeEp.expenseBearerMemberId
+          ? activeEp.expenseBearerMemberId
+          : 'CENTRAL_FUND';
+      setBillPaidBySelect(defaultBearerId);
       setBillOtherPayerName('');
       setBillPaymentMode('upi');
       setBillSettlementStatus('settled');
@@ -595,11 +687,13 @@ export function HospitalEpisodesModule() {
 
   const handleBillPayerChange = (val: string) => {
     setBillPaidBySelect(val);
-    if (val === 'CENTRAL_FUND' || val === 'INSURANCE') {
+    const isOwnBearer =
+      activeEp?.expenseBearerType === 'individual_member' && val === activeEp.expenseBearerMemberId;
+    if (val === 'CENTRAL_FUND' || val === 'INSURANCE' || isOwnBearer) {
       setBillSettlementStatus('settled');
       if (val === 'INSURANCE') setBillPaymentMode('insurance');
     } else {
-      // Personal payment by a member or friend/relative -> default to pending return so it can be cleared later
+      // Personal payment by another member or friend/relative -> default to pending return so it can be cleared later
       setBillSettlementStatus('pending');
     }
   };
@@ -664,6 +758,7 @@ export function HospitalEpisodesModule() {
 
   const handleDeleteBill = (billId: string) => {
     if (!activeEp || !confirm('क्या आप इस बिल को हटाना चाहते हैं?')) return;
+    markSyncIdsDeleted([billId, `rep-bill-${billId}`]);
     setEpisodes(
       episodes.map((ep) =>
         ep.id === activeEp.id
@@ -716,6 +811,7 @@ export function HospitalEpisodesModule() {
 
   const handleDeleteReport = (repId: string) => {
     if (!activeEp || !confirm('क्या आप इस रिपोर्ट रिकॉर्ड को हटाना चाहते हैं?')) return;
+    markSyncIdsDeleted([repId]);
     setEpisodes(
       episodes.map((ep) =>
         ep.id === activeEp.id
@@ -830,12 +926,10 @@ export function HospitalEpisodesModule() {
     const pendingClearanceBills = targetEps.reduce(
       (sum, ep) =>
         sum +
-        ep.bills
-          .filter((b) => b.settlementStatus === 'pending')
-          .reduce((bs, b) => bs + b.amount, 0) +
-        (ep.advances || [])
-          .filter((a) => a.settlementStatus === 'pending')
-          .reduce((as, a) => as + a.amount, 0),
+        computeEpisodePayerSummaries(ep.bills, ep.advances || [], ep).reduce(
+          (ps, p) => ps + p.pendingAmount,
+          0
+        ),
       0
     );
     const activeMedsCount = medicines.filter(
@@ -879,7 +973,7 @@ export function HospitalEpisodesModule() {
       };
     }
     const billing = computeEpisodeBillingSummary(activeEp);
-    const payers = computeEpisodePayerSummaries(activeEp.bills, activeEp.advances || []);
+    const payers = computeEpisodePayerSummaries(activeEp.bills, activeEp.advances || [], activeEp);
 
     // Group reports date-wise (descending)
     const byDateMap = new Map<string, EpisodeDailyReport[]>();
@@ -906,7 +1000,7 @@ export function HospitalEpisodesModule() {
     }[] = [];
 
     filteredEpisodes.forEach((ep) => {
-      const payers = computeEpisodePayerSummaries(ep.bills, ep.advances || []).filter(
+      const payers = computeEpisodePayerSummaries(ep.bills, ep.advances || [], ep).filter(
         (p) => p.pendingAmount > 0
       );
       payers.forEach((p) => {
@@ -1251,6 +1345,15 @@ export function HospitalEpisodesModule() {
                       <span className="px-2 py-0.5 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-[10px] font-bold rounded">
                         {activeEp.startDate} {activeEp.dischargeDate ? `➔ ${activeEp.dischargeDate}` : ''}
                       </span>
+                      {activeEp.expenseBearerType === 'individual_member' && activeEp.expenseBearerMemberName ? (
+                        <span className="px-2 py-0.5 bg-emerald-500/15 text-emerald-800 text-[10px] font-bold rounded">
+                          👤 अपना ज़िम्मा: {activeEp.expenseBearerMemberName} (वापस नहीं लेना)
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 bg-gold/15 text-gold-dark text-[10px] font-bold rounded">
+                          🏛️ परिवार साझा खर्च
+                        </span>
+                      )}
                     </div>
                     <h3 className="text-sm sm:text-base font-bold text-ink mt-1">{activeEp.title}</h3>
                     <p className="text-xs text-ink-muted">
@@ -1783,7 +1886,14 @@ export function HospitalEpisodesModule() {
                           }`}
                         >
                           <div>
-                            <h4 className="font-bold text-ink text-sm">{p.payerName}</h4>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <h4 className="font-bold text-ink text-sm">{p.payerName}</h4>
+                              {p.isOwnResponsibility && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-800">
+                                  👤 अपना ज़िम्मा (वापस नहीं लेना)
+                                </span>
+                              )}
+                            </div>
                             <p className="text-[11px] text-ink-muted">
                               कुल बिल: {p.billCount} • कुल दिया: <strong className="font-mono">₹{p.totalPaid.toLocaleString('en-IN')}</strong> • क्लियर: <strong className="text-emerald-600 font-mono">₹{p.settledAmount.toLocaleString('en-IN')}</strong>
                             </p>
@@ -1971,6 +2081,23 @@ export function HospitalEpisodesModule() {
                   </div>
                 </div>
               </div>
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">
+                  💼 इस इलाज का खर्च कौन उठा रहा है? (खर्च ज़िम्मेदारी)
+                </label>
+                <select
+                  value={epBearerSelect}
+                  onChange={(e) => setEpBearerSelect(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                >
+                  <option value="FAMILY_SHARED">🏛️ परिवार साझा खर्च (जरूरत पर आपसी क्लियरेंस)</option>
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      👤 {m.name} का अपना ज़िम्मा (परिवार से वापस नहीं लेना)
+                    </option>
+                  ))}
+                </select>
+              </div>
               <label className="flex items-center gap-2 cursor-pointer font-semibold text-ink pt-1">
                 <input
                   type="checkbox"
@@ -2045,6 +2172,34 @@ export function HospitalEpisodesModule() {
                   onChange={(e) => setEditEpPackageAmt(e.target.value === '' ? '' : Number(e.target.value))}
                   className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-mono font-bold"
                 />
+              </div>
+              <div>
+                <label className="block text-ink-muted font-bold mb-1">
+                  💼 इस इलाज का खर्च कौन उठा रहा है? (परिवार साझा या अपना ज़िम्मा)
+                </label>
+                <select
+                  value={editEpBearerSelect}
+                  onChange={(e) => setEditEpBearerSelect(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-paper border border-paper-dim font-semibold"
+                >
+                  <option value="FAMILY_SHARED">🏛️ परिवार साझा खर्च (Shared)</option>
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      👤 केवल {m.name} का अपना ज़िम्मा (वापस नहीं लेना)
+                    </option>
+                  ))}
+                </select>
+                {editEpBearerSelect !== 'FAMILY_SHARED' && (
+                  <label className="flex items-center gap-2 cursor-pointer text-[11px] font-semibold text-emerald-700 mt-1.5">
+                    <input
+                      type="checkbox"
+                      checked={editApplyBearerToExisting}
+                      onChange={(e) => setEditApplyBearerToExisting(e.target.checked)}
+                      className="rounded text-emerald-600"
+                    />
+                    <span>पहले के सभी बिल व एडवांस इसी सदस्य के अपने खर्च में क्लियर सेट करें</span>
+                  </label>
+                )}
               </div>
               <div>
                 <label className="block text-ink-muted font-bold mb-1">इलाज की स्थिति</label>

@@ -177,10 +177,23 @@ export default function SettingsPage() {
 
   const handleDownloadBackup = async () => {
     setIsBusy(true);
+    setBackupStatus(null);
     try {
       const payload = await createFullBackupPayload(true);
       const jsonStr = JSON.stringify(payload);
       const fileName = `family-wealth-backup-${new Date().toISOString().split('T')[0]}.json`;
+      const bridge = (window as any).FamilyWealthAndroidBridge;
+
+      if (bridge && typeof bridge.downloadFileFromData === 'function') {
+        const ok = bridge.downloadFileFromData(fileName, 'application/json', jsonStr);
+        if (ok) {
+          setBackupStatus(
+            `✅ पूरा बैकअप (${Object.keys(payload.localStorageData).length} रिकॉर्ड) फ़ोन के Downloads/FamilyWealth फ़ोल्डर में सेव हो गया!`
+          );
+          return;
+        }
+      }
+
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -214,10 +227,21 @@ export default function SettingsPage() {
 
   const handleShareBackup = async () => {
     setIsBusy(true);
+    setBackupStatus(null);
     try {
       const payload = await createFullBackupPayload(true);
       const jsonStr = JSON.stringify(payload);
       const fileName = `family-wealth-backup-${new Date().toISOString().split('T')[0]}.json`;
+      const bridge = (window as any).FamilyWealthAndroidBridge;
+
+      if (bridge && typeof bridge.shareFileFromData === 'function') {
+        const shared = bridge.shareFileFromData(fileName, 'application/json', jsonStr);
+        if (shared) {
+          setBackupStatus('✅ शेयर विकल्प खुल गया — WhatsApp, Drive या फ़ोन में सेव करें!');
+          return;
+        }
+      }
+
       const file = new File([jsonStr], fileName, { type: 'application/json' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({

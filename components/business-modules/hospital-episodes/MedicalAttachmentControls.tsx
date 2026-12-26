@@ -299,13 +299,32 @@ export function AttachmentViewerModal({ attachment, onClose }: AttachmentViewerM
 
   const isPdf = attachment.mimeType === 'application/pdf';
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     const src = dataUrl || attachment.remoteUrl || attachment.inlinePreview;
     if (!src) return;
+    const targetName = attachment.name || (isPdf ? 'report.pdf' : 'bill.jpg');
+    const bridge = (window as any).FamilyWealthAndroidBridge;
+    if (bridge && typeof bridge.downloadFileFromData === 'function') {
+      try {
+        let payload = src;
+        if (src.startsWith('https://')) {
+          const resp = await fetch(src);
+          const blob = await resp.blob();
+          payload = await new Promise<string>((resolve) => {
+            const r = new FileReader();
+            r.onload = () => resolve(String(r.result || ''));
+            r.readAsDataURL(blob);
+          });
+        }
+        if (payload && bridge.downloadFileFromData(targetName, attachment.mimeType, payload)) {
+          return;
+        }
+      } catch {}
+    }
     const link = document.createElement('a');
     link.href = src;
     link.target = '_blank';
-    link.download = attachment.name || (isPdf ? 'report.pdf' : 'bill.jpg');
+    link.download = targetName;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
